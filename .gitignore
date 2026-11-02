@@ -43,3 +43,7 @@ build/
 *.sln
 *.suo
 
+# Local test junctions
+test_junc/
+test_junc
+
