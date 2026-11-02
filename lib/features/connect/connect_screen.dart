@@ -55,8 +55,8 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       _checkNetworkAndScan();
     });
 
-    // Continuous background poll to detect network or hotspot toggle immediately
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    // Fallback poll every 8 seconds instead of aggressive 2s loop
+    _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       _checkNetworkAndScan();
     });
   }
@@ -76,7 +76,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
     final status = await NetworkCheckService.getNetworkStatus();
     final ready = status.isReadyForSharing;
 
-    if (mounted) {
+    if (mounted && _isNetworkReady != ready) {
       setState(() {
         _isNetworkReady = ready;
       });
@@ -88,14 +88,18 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       }
     } else {
       if (_isScanning) {
-        setState(() => _isScanning = false);
+        if (mounted) setState(() => _isScanning = false);
+        _scanController.stop();
         ref.read(discoveryServiceProvider).stopBroadcasting();
       }
     }
   }
 
   Future<void> _startScanning() async {
-    setState(() => _isScanning = true);
+    if (mounted) setState(() => _isScanning = true);
+    if (!_scanController.isAnimating) {
+      _scanController.repeat();
+    }
     
     final profile = ref.read(userProfileProvider);
     final discovery = ref.read(discoveryServiceProvider);
@@ -143,14 +147,17 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
   }
 
   Widget _buildScanBackground() {
-    return AnimatedBuilder(
-      animation: _scanController,
-      builder: (_, __) {
-        return CustomPaint(
-          painter: _ScanPainter(_scanController.value),
-          size: MediaQuery.of(context).size,
-        );
-      },
+    if (!_isScanning) return const SizedBox.shrink();
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _scanController,
+        builder: (_, __) {
+          return CustomPaint(
+            painter: _ScanPainter(_scanController.value),
+            size: MediaQuery.of(context).size,
+          );
+        },
+      ),
     );
   }
 
@@ -550,6 +557,8 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       );
 
       ref.read(activeTransfersProvider.notifier).add(model);
+      // Remember target device for continuous sharing without re-discovering
+      ref.read(connectionStateProvider.notifier).setClientMode(targetIp, deviceName);
 
       // Start background send
       ref.read(transferServiceProvider).sendFiles(
@@ -563,11 +572,14 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
             total,
           );
         },
+        onFileVerifying: (fName) {
+          ref.read(activeTransfersProvider.notifier).setVerifying(transferId);
+        },
         onFileComplete: (fName) {
-          ref.read(activeTransfersProvider.notifier).complete(transferId, selectedPaths.first);
+          // File completed
         },
         onFileError: (fName, err) {
-          ref.read(activeTransfersProvider.notifier).fail(transferId, err);
+          ref.read(activeTransfersProvider.notifier).fail(transferId, '$fName: $err');
         },
         onAllComplete: () {
           ref.read(activeTransfersProvider.notifier).complete(transferId, selectedPaths.first);

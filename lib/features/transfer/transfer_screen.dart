@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
+import 'package:open_filex/open_filex.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_icons.dart';
 import '../../shared/widgets/svg_icon_widget.dart';
 import '../../shared/widgets/dropx_logo.dart';
 import '../../core/models/transfer_model.dart';
 import '../../core/services/transfer_service.dart';
+import '../../core/providers/app_providers.dart';
 
 class TransferScreen extends ConsumerStatefulWidget {
   final String transferId;
@@ -52,7 +54,8 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
   @override
   Widget build(BuildContext context) {
     final transfers = ref.watch(activeTransfersProvider);
-    final transfer = transfers.where((t) => t.id == widget.transferId).firstOrNull;
+    final transfer = transfers.where((t) => t.id == widget.transferId).firstOrNull ??
+        (transfers.isNotEmpty ? transfers.last : null);
     
     if (transfer == null) {
       return Scaffold(
@@ -73,6 +76,16 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
           ),
         ),
       );
+    }
+
+    if (transfer.isCompleted || transfer.isFailed) {
+      if (_particleController.isAnimating) {
+        _particleController.stop();
+      }
+    } else {
+      if (!_particleController.isAnimating) {
+        _particleController.repeat();
+      }
     }
     
     return Scaffold(
@@ -303,6 +316,23 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
               child: SvgIconWidget(svgPath: AppIcons.checkCircle, size: 28, color: AppColors.success),
             ),
           ).animate().scale(curve: Curves.elasticOut, duration: 600.ms)
+        else if (transfer.isVerifying)
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: AppColors.info.withOpacity(0.1),
+              border: Border.all(color: AppColors.info.withOpacity(0.4)),
+            ),
+            child: const Center(
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.5, color: AppColors.info),
+              ),
+            ),
+          ).animate().scale(duration: 300.ms)
         else if (transfer.isFailed)
           Container(
             width: 56,
@@ -324,19 +354,21 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
     return SizedBox(
       width: 120,
       height: 50,
-      child: AnimatedBuilder(
-        animation: _particleController,
-        builder: (_, __) {
-          return CustomPaint(
-            painter: _TransferArrowPainter(
-              progress: _particleController.value,
-              isActive: transfer.isActive,
-              color: color,
-              isSending: transfer.direction == TransferDirection.sending,
-              isCompleted: transfer.isCompleted,
-            ),
-          );
-        },
+      child: RepaintBoundary(
+        child: AnimatedBuilder(
+          animation: _particleController,
+          builder: (_, __) {
+            return CustomPaint(
+              painter: _TransferArrowPainter(
+                progress: _particleController.value,
+                isActive: transfer.isActive,
+                color: color,
+                isSending: transfer.direction == TransferDirection.sending,
+                isCompleted: transfer.isCompleted,
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -346,7 +378,9 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
         ? AppColors.success
         : transfer.isFailed
             ? AppColors.error
-            : AppColors.primary;
+            : transfer.isVerifying
+                ? AppColors.info
+                : AppColors.primary;
     
     return Container(
       padding: const EdgeInsets.all(20),
@@ -432,10 +466,25 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
           
           const SizedBox(height: 14),
           
-          // Speed + ETA
+          // Speed + ETA / Verification / Completion
           Row(
             children: [
-              if (transfer.isActive) ...[
+              if (transfer.isVerifying) ...[
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.info),
+                ),
+                const SizedBox(width: 8),
+                const Text(
+                  'Verifying integrity & checksum...',
+                  style: TextStyle(
+                    color: AppColors.info,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ] else if (transfer.isActive) ...[
                 SvgIconWidget(svgPath: AppIcons.speed, size: 14, color: AppColors.textMuted),
                 const SizedBox(width: 4),
                 Text(
@@ -540,28 +589,55 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
   }
 
   Widget _buildCompletedActions(BuildContext context, TransferModel transfer) {
+    final connectionState = ref.watch(connectionStateProvider);
+    final isSending = transfer.direction == TransferDirection.sending;
+    final partnerName = isSending 
+        ? (transfer.receiverName ?? connectionState.connectedDeviceName ?? 'Connected Device')
+        : transfer.senderName;
+
     return Column(
       children: [
         if (transfer.filePath != null) ...[
           _ActionButton(
-            label: 'Open File',
+            label: 'Open Received File',
             iconPath: AppIcons.open,
             gradient: AppColors.primaryGradient,
-            onTap: () {
-              // Open file with OpenFileX
+            onTap: () async {
+              try {
+                await OpenFilex.open(transfer.filePath!);
+              } catch (_) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('File saved: ${transfer.filePath}')),
+                  );
+                }
+              }
             },
           ),
           const SizedBox(height: 10),
         ],
-        _ActionButton(
-          label: 'Share Again',
-          iconPath: AppIcons.share,
-          color: AppColors.bgCard,
-          borderColor: AppColors.border,
-          textColor: AppColors.textPrimary,
-          onTap: () => context.go('/home/send'),
-        ),
-        const SizedBox(height: 10),
+        if (isSending) ...[
+          _ActionButton(
+            label: 'Send More Files to $partnerName',
+            iconPath: AppIcons.send,
+            gradient: transfer.filePath == null ? AppColors.primaryGradient : null,
+            color: transfer.filePath != null ? AppColors.bgCard : null,
+            borderColor: transfer.filePath != null ? AppColors.border : null,
+            textColor: transfer.filePath != null ? AppColors.textPrimary : Colors.white,
+            onTap: () => context.go('/home/send'),
+          ),
+          const SizedBox(height: 10),
+        ] else ...[
+          _ActionButton(
+            label: 'Keep Receiving Files',
+            iconPath: AppIcons.receive,
+            color: AppColors.bgCard,
+            borderColor: AppColors.border,
+            textColor: AppColors.textPrimary,
+            onTap: () => context.go('/home/receive'),
+          ),
+          const SizedBox(height: 10),
+        ],
         _ActionButton(
           label: 'Back to Home',
           iconPath: AppIcons.home,

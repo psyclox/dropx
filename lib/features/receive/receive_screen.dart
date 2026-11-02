@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
@@ -32,6 +33,8 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
   @override
   void initState() {
     super.initState();
+    _isListening = ref.read(transferServiceProvider).isRunning;
+
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1500),
@@ -40,7 +43,11 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
     _radarController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2500),
-    )..repeat();
+    );
+
+    if (_isListening) {
+      _radarController.repeat();
+    }
 
     _checkNetworkAndServer(initialCheck: true);
 
@@ -48,7 +55,8 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
       _checkNetworkAndServer(initialCheck: false);
     });
 
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+    // Lightweight fallback check every 8 seconds (instead of aggressive 2s loop)
+    _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       _checkNetworkAndServer(initialCheck: false);
     });
   }
@@ -58,7 +66,7 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
     final ready = status.isReadyForSharing;
     final validIp = status.localIp ?? await NetworkCheckService.getValidLocalIp();
 
-    if (mounted) {
+    if (mounted && (_isNetworkReady != ready || _myIp != validIp)) {
       setState(() {
         _isNetworkReady = ready;
         _myIp = validIp;
@@ -89,7 +97,6 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
   }
 
   Future<void> _startServer() async {
-    if (_isListening) return;
     if (!_isNetworkReady || _myIp == null) {
       NetworkCheckService.showNetworkRequiredDialog(
         context,
@@ -107,10 +114,15 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
         deviceId: profile.deviceId,
         onTransferStarted: (transfer) {
           ref.read(activeTransfersProvider.notifier).add(transfer);
-          context.go('/home/transfer/${transfer.id}');
+          if (mounted) {
+            context.go('/home/transfer/${transfer.id}');
+          }
         },
         onProgress: (id, bytes, total) {
           ref.read(activeTransfersProvider.notifier).updateProgress(id, bytes, total);
+        },
+        onVerifying: (id) {
+          ref.read(activeTransfersProvider.notifier).setVerifying(id);
         },
         onComplete: (id, path) {
           ref.read(activeTransfersProvider.notifier).complete(id, path);
@@ -128,6 +140,9 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
 
       if (mounted) {
         setState(() => _isListening = true);
+        if (!_radarController.isAnimating) {
+          _radarController.repeat();
+        }
       }
     } catch (_) {}
   }
@@ -138,6 +153,7 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
     ref.read(discoveryServiceProvider).stopBroadcasting();
     if (mounted) {
       setState(() => _isListening = false);
+      _radarController.stop();
     }
   }
 
@@ -302,14 +318,17 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
   }
 
   Widget _buildRadarBackground() {
-    return AnimatedBuilder(
-      animation: _radarController,
-      builder: (_, __) {
-        return CustomPaint(
-          painter: _RadarPainter(_radarController.value, _isListening),
-          size: MediaQuery.of(context).size,
-        );
-      },
+    if (!_isListening) return const SizedBox.shrink();
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _radarController,
+        builder: (_, __) {
+          return CustomPaint(
+            painter: _RadarPainter(_radarController.value, _isListening),
+            size: MediaQuery.of(context).size,
+          );
+        },
+      ),
     );
   }
 
@@ -612,29 +631,77 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
               fontFamily: 'monospace',
             ),
           ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: AppColors.primary.withOpacity(0.08),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppColors.primary.withOpacity(0.2)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.laptop_chromebook_rounded, size: 16, color: AppColors.primary),
-                const SizedBox(width: 8),
-                SelectableText(
-                  'PC Browser Link: http://$_myIp:49152',
-                  style: const TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    fontFamily: 'monospace',
-                  ),
+          const SizedBox(height: 14),
+          InkWell(
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: 'http://$_myIp:$kTransferPort'));
+              HapticFeedback.lightImpact();
+              ScaffoldMessenger.of(context).hideCurrentSnackBar();
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('PC link copied: http://$_myIp:$kTransferPort'),
+                  duration: const Duration(seconds: 2),
+                  behavior: SnackBarBehavior.floating,
                 ),
-              ],
+              );
+            },
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.primary.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.primary.withOpacity(0.25)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(7),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withOpacity(0.15),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Icon(Icons.laptop_chromebook_rounded, size: 18, color: AppColors.primary),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'PC Browser Web Share',
+                          style: TextStyle(
+                            color: AppColors.primary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'http://$_myIp:$kTransferPort',
+                          style: TextStyle(
+                            color: context.textPrimaryColor,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            fontFamily: 'monospace',
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withOpacity(0.12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.copy_rounded, size: 15, color: AppColors.primary),
+                  ),
+                ],
+              ),
             ),
           ),
         ],

@@ -323,6 +323,7 @@ class _HistoryCardState extends State<_HistoryCard> {
       case TransferStatus.completed: return AppColors.success;
       case TransferStatus.failed: return AppColors.error;
       case TransferStatus.inProgress: return AppColors.primary;
+      case TransferStatus.verifying: return AppColors.info;
       case TransferStatus.cancelled: return AppColors.warning;
       case TransferStatus.pending: return AppColors.info;
       case TransferStatus.paused: return AppColors.warning;
@@ -334,6 +335,7 @@ class _HistoryCardState extends State<_HistoryCard> {
       case TransferStatus.completed: return 'Done';
       case TransferStatus.failed: return 'Failed';
       case TransferStatus.inProgress: return 'Active';
+      case TransferStatus.verifying: return 'Verifying';
       case TransferStatus.cancelled: return 'Cancelled';
       case TransferStatus.pending: return 'Pending';
       case TransferStatus.paused: return 'Paused';

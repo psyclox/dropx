@@ -47,22 +47,39 @@ class TransferService {
   String _serverDeviceName = 'DropX Device';
   String _serverDeviceId = const Uuid().v4();
   
+  Function(TransferModel)? _onTransferStarted;
+  Function(String, int, int)? _onProgress;
+  Function(String)? _onVerifying;
+  Function(String, String)? _onComplete;
+  Function(String, String)? _onError;
+
+  bool get isRunning => _server != null;
+  
   final StreamController<TransferEvent> _eventController = 
       StreamController<TransferEvent>.broadcast();
   
   Stream<TransferEvent> get events => _eventController.stream;
 
-  /// Start HTTP server to receive files
+  /// Start HTTP server to receive files (or update listener callbacks if already running)
   Future<void> startServer({
     String? deviceName,
     String? deviceId,
     required Function(TransferModel) onTransferStarted,
     required Function(String, int, int) onProgress,
+    Function(String)? onVerifying,
     required Function(String, String) onComplete,
     required Function(String, String) onError,
   }) async {
     if (deviceName != null) _serverDeviceName = deviceName;
     if (deviceId != null) _serverDeviceId = deviceId;
+    _onTransferStarted = onTransferStarted;
+    _onProgress = onProgress;
+    _onVerifying = onVerifying;
+    _onComplete = onComplete;
+    _onError = onError;
+
+    // If server is already running, avoid port collisions and keep socket open
+    if (_server != null) return;
 
     final router = Router();
     
@@ -175,7 +192,7 @@ class TransferService {
           direction: TransferDirection.receiving,
         );
         
-        onTransferStarted(model);
+        _onTransferStarted?.call(model);
         
         return Response.ok(
           jsonEncode({'transferId': transferId, 'accepted': true}),
@@ -204,25 +221,30 @@ class TransferService {
         await for (final chunk in req.read()) {
           sink.add(chunk);
           bytesReceived += chunk.length;
-          onProgress(transferId, bytesReceived, fileSize);
+          _onProgress?.call(transferId, bytesReceived, fileSize);
         }
         
         await sink.close();
+
+        // 1. Enter verifying phase
+        _onVerifying?.call(transferId);
         
-        // Verify checksum if provided
+        // 2. Verify checksum if provided
         if (checksum != null && checksum.isNotEmpty) {
           final calculatedHash = (await sha256.bind(file.openRead()).first).toString();
           if (calculatedHash != checksum) {
             await file.delete();
-            onError(transferId, 'Checksum mismatch - file corrupted');
+            _onError?.call(transferId, 'Checksum mismatch - file corrupted');
             return Response.internalServerError(body: 'Checksum mismatch');
           }
         }
         
-        onComplete(transferId, filePath);
+        // Smooth verification transition so user sees integrity verified
+        await Future.delayed(const Duration(milliseconds: 300));
+        _onComplete?.call(transferId, filePath);
         return Response.ok(jsonEncode({'success': true, 'savedPath': filePath}));
       } catch (e) {
-        onError(transferId, e.toString());
+        _onError?.call(transferId, e.toString());
         return Response.internalServerError(body: e.toString());
       }
     });
@@ -241,6 +263,7 @@ class TransferService {
     required String senderName,
     required TransferModel model,
     required Function(int, int) onProgress,
+    Function()? onVerifying,
     required Function(String) onComplete,
     required Function(String) onError,
   }) async {
@@ -251,9 +274,9 @@ class TransferService {
     }
     
     final fileSize = await file.length();
-    // For small files (< 5MB), compute checksum quickly; for larger files, stream immediately to prevent freeze
+    // For files under 50MB, precalculate checksum for end-to-end verification
     String checksum = '';
-    if (fileSize > 0 && fileSize < 5 * 1024 * 1024) {
+    if (fileSize > 0 && fileSize < 50 * 1024 * 1024) {
       try {
         final digest = await sha256.bind(file.openRead()).first;
         checksum = digest.toString();
@@ -264,7 +287,7 @@ class TransferService {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     
     try {
-      // Init transfer
+      // 1. Handshake & Transfer Init
       final initReq = await client.post(targetIp, kTransferPort, '/transfer/init');
       initReq.headers.contentType = ContentType.json;
       initReq.write(jsonEncode({
@@ -286,7 +309,7 @@ class TransferService {
       
       final transferId = initData['transferId'] as String;
       
-      // Upload file directly via Stream (zero memory buffering)
+      // 2. Upload file directly via Stream (zero memory buffering)
       final uploadReq = await client.post(targetIp, kTransferPort, '/transfer/$transferId/upload');
       uploadReq.headers.set('x-file-name', fileName);
       uploadReq.headers.set('x-file-size', fileSize.toString());
@@ -303,6 +326,9 @@ class TransferService {
       
       final uploadRes = await uploadReq.close();
       if (uploadRes.statusCode == 200) {
+        // 3. Verifying phase
+        onVerifying?.call();
+        await Future.delayed(const Duration(milliseconds: 300));
         onComplete(transferId);
       } else {
         onError('Upload failed with status: ${uploadRes.statusCode}');
@@ -314,20 +340,32 @@ class TransferService {
     }
   }
   
-  /// Send multiple files
+  /// Send multiple files with aggregate batch progress
   Future<void> sendFiles({
     required List<String> filePaths,
     required String targetIp,
     required String senderName,
     required Function(String, int, int) onFileProgress,
+    Function(String)? onFileVerifying,
     required Function(String) onFileComplete,
     required Function(String, String) onFileError,
     required Function() onAllComplete,
   }) async {
-    for (final filePath in filePaths) {
+    int totalBatchBytes = 0;
+    for (final fp in filePaths) {
+      final f = File(fp);
+      if (await f.exists()) {
+        totalBatchBytes += await f.length();
+      }
+    }
+
+    int accumulatedBytes = 0;
+
+    for (int i = 0; i < filePaths.length; i++) {
+      final filePath = filePaths[i];
       final fileName = p.basename(filePath);
       final file = File(filePath);
-      final fileSize = await file.length();
+      final fileSize = await file.exists() ? await file.length() : 0;
       
       final model = TransferModel(
         id: const Uuid().v4(),
@@ -346,8 +384,15 @@ class TransferService {
         targetIp: targetIp,
         senderName: senderName,
         model: model,
-        onProgress: (sent, total) => onFileProgress(fileName, sent, total),
-        onComplete: onFileComplete,
+        onProgress: (sent, total) {
+          final currentBatchSent = accumulatedBytes + sent;
+          onFileProgress(fileName, currentBatchSent, totalBatchBytes > 0 ? totalBatchBytes : total);
+        },
+        onVerifying: () => onFileVerifying?.call(fileName),
+        onComplete: (id) {
+          accumulatedBytes += fileSize;
+          onFileComplete(fileName);
+        },
         onError: (err) => onFileError(fileName, err),
       );
     }
@@ -472,13 +517,15 @@ class DiscoveryService {
     }
 
     // Active TCP Gateway & Subnet Probing:
-    // Guarantees 100% discovery across Android SoftAP hotspots and routers where UDP is blocked!
+    // Guarantees discovery across Android SoftAP hotspots and routers where UDP broadcast is blocked
     _probeTimer?.cancel();
-    _probeTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    _probeTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       probeGatewayAndSubnet();
     });
     probeGatewayAndSubnet();
   }
+
+  HttpClient? _probeClient;
 
   /// Probe default gateway and common hotspot IP ranges directly over HTTP
   Future<void> probeGatewayAndSubnet() async {
@@ -493,9 +540,8 @@ class DiscoveryService {
     // 2. Standard Android Hotspot Host IPs
     targets.add('192.168.43.1');
     targets.add('192.168.49.1');
-    targets.add('192.168.50.1');
 
-    // 3. Subnet neighbors (.1 and connected client pool)
+    // 3. Subnet neighbors (.1 and immediate connected client pool)
     final myIp = await NetworkCheckService.getValidLocalIp();
     if (myIp != null) {
       final parts = myIp.split('.');
@@ -504,18 +550,18 @@ class DiscoveryService {
         targets.add('$prefix.1');
         final lastOctet = int.tryParse(parts[3]) ?? 0;
         if (lastOctet == 1) {
-          // If this device is the AP host, probe connected clients (.2 to .20)
-          for (int i = 2; i <= 20; i++) {
+          // If this device is the AP host, probe immediate connected clients (.2 to .5)
+          for (int i = 2; i <= 5; i++) {
             targets.add('$prefix.$i');
           }
         }
       }
     }
 
-    final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 600);
+    _probeClient ??= HttpClient()..connectionTimeout = const Duration(milliseconds: 600);
     for (final ip in targets) {
       if (ip == myIp) continue;
-      _probeIp(client, ip);
+      _probeIp(_probeClient!, ip);
     }
   }
 
@@ -584,6 +630,8 @@ class DiscoveryService {
     _broadcastTimer = null;
     _probeTimer?.cancel();
     _probeTimer = null;
+    _probeClient?.close(force: true);
+    _probeClient = null;
     _socket?.close();
     _socket = null;
     NetworkCheckService.releaseMulticastLock();
@@ -599,6 +647,8 @@ class DiscoveryService {
 
 class ActiveTransfersNotifier extends StateNotifier<List<TransferModel>> {
   ActiveTransfersNotifier() : super([]);
+  DateTime? _lastProgressTime;
+  int _lastBytes = 0;
 
   void add(TransferModel transfer) {
     state = [...state, transfer];
@@ -609,16 +659,44 @@ class ActiveTransfersNotifier extends StateNotifier<List<TransferModel>> {
   }
 
   void updateProgress(String id, int bytesTransferred, int totalBytes) {
-    final progress = totalBytes > 0 ? bytesTransferred / totalBytes : 0.0;
-    final speed = bytesTransferred / 1024 / 1024; // MB/s approx
+    final progress = totalBytes > 0 ? (bytesTransferred / totalBytes).clamp(0.0, 1.0) : 0.0;
     
+    final now = DateTime.now();
+    double currentSpeed = 0.0;
+    if (_lastProgressTime != null) {
+      final elapsedMs = now.difference(_lastProgressTime!).inMilliseconds;
+      if (elapsedMs >= 200) {
+        final deltaBytes = bytesTransferred - _lastBytes;
+        if (deltaBytes > 0) {
+          currentSpeed = (deltaBytes / (elapsedMs / 1000.0)) / (1024 * 1024);
+        }
+        _lastProgressTime = now;
+        _lastBytes = bytesTransferred;
+      }
+    } else {
+      _lastProgressTime = now;
+      _lastBytes = bytesTransferred;
+    }
+
     state = state.map((t) {
       if (t.id == id) {
         return t.copyWith(
           progress: progress,
           bytesTransferred: bytesTransferred,
-          speed: speed,
+          speed: currentSpeed > 0 ? currentSpeed : t.speed,
           status: TransferStatus.inProgress,
+        );
+      }
+      return t;
+    }).toList();
+  }
+
+  void setVerifying(String id) {
+    state = state.map((t) {
+      if (t.id == id) {
+        return t.copyWith(
+          status: TransferStatus.verifying,
+          progress: 1.0,
         );
       }
       return t;

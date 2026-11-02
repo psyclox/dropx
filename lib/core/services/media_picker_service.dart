@@ -14,6 +14,7 @@ class MediaItem {
   final int duration; // for videos (in seconds)
   final AssetEntity? assetEntity;
   final DateTime modifiedTime;
+  Uint8List? thumbnailBytes;
 
   MediaItem({
     required this.id,
@@ -24,11 +25,16 @@ class MediaItem {
     this.duration = 0,
     this.assetEntity,
     DateTime? modifiedTime,
+    this.thumbnailBytes,
   }) : modifiedTime = modifiedTime ?? DateTime.now();
 
   Future<Uint8List?> getThumbnail({int width = 200, int height = 200}) async {
+    if (thumbnailBytes != null) return thumbnailBytes;
     if (assetEntity != null) {
-      return assetEntity!.thumbnailDataWithSize(ThumbnailSize(width, height));
+      try {
+        thumbnailBytes = await assetEntity!.thumbnailDataWithSize(ThumbnailSize(width, height));
+      } catch (_) {}
+      return thumbnailBytes;
     }
     return null;
   }

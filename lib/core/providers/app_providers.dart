@@ -273,12 +273,14 @@ final connectionStateProvider = StateNotifierProvider<ConnectionStateNotifier, C
 class ConnectionState {
   final ConnectionMode mode;
   final String? connectedDeviceIp;
+  final String? connectedDeviceName;
   final String? hotspotSsid;
   final bool isReceiving;
   
   const ConnectionState({
     this.mode = ConnectionMode.none,
     this.connectedDeviceIp,
+    this.connectedDeviceName,
     this.hotspotSsid,
     this.isReceiving = false,
   });
@@ -286,12 +288,14 @@ class ConnectionState {
   ConnectionState copyWith({
     ConnectionMode? mode,
     String? connectedDeviceIp,
+    String? connectedDeviceName,
     String? hotspotSsid,
     bool? isReceiving,
   }) {
     return ConnectionState(
       mode: mode ?? this.mode,
       connectedDeviceIp: connectedDeviceIp ?? this.connectedDeviceIp,
+      connectedDeviceName: connectedDeviceName ?? this.connectedDeviceName,
       hotspotSsid: hotspotSsid ?? this.hotspotSsid,
       isReceiving: isReceiving ?? this.isReceiving,
     );
@@ -305,8 +309,12 @@ class ConnectionStateNotifier extends StateNotifier<ConnectionState> {
     state = state.copyWith(mode: ConnectionMode.hotspot, hotspotSsid: ssid);
   }
   
-  void setClientMode(String deviceIp) {
-    state = state.copyWith(mode: ConnectionMode.client, connectedDeviceIp: deviceIp);
+  void setClientMode(String deviceIp, [String? deviceName]) {
+    state = state.copyWith(
+      mode: ConnectionMode.client,
+      connectedDeviceIp: deviceIp,
+      connectedDeviceName: deviceName ?? state.connectedDeviceName,
+    );
   }
   
   void setReceiving(bool receiving) {

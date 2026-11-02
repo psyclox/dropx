@@ -1,4 +1,4 @@
-enum TransferStatus { pending, inProgress, completed, failed, cancelled, paused }
+enum TransferStatus { pending, inProgress, verifying, completed, failed, cancelled, paused }
 enum TransferDirection { sending, receiving }
 
 class TransferModel {
@@ -149,7 +149,8 @@ class TransferModel {
 }
 
 extension TransferModelX on TransferModel {
-  bool get isActive => status == TransferStatus.inProgress || status == TransferStatus.pending;
+  bool get isActive => status == TransferStatus.inProgress || status == TransferStatus.pending || status == TransferStatus.verifying;
+  bool get isVerifying => status == TransferStatus.verifying;
   bool get isCompleted => status == TransferStatus.completed;
   bool get isFailed => status == TransferStatus.failed;
   bool get isCancelled => status == TransferStatus.cancelled;

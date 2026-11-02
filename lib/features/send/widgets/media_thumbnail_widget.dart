@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:photo_manager/photo_manager.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/services/media_picker_service.dart';
 
@@ -43,9 +42,17 @@ class MediaThumbnailWidget extends StatelessWidget {
   }
 
   Widget _buildThumbnail() {
+    if (item.thumbnailBytes != null) {
+      return Image.memory(
+        item.thumbnailBytes!,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+      );
+    }
+
     if (item.assetEntity != null) {
       return FutureBuilder<Uint8List?>(
-        future: item.assetEntity!.thumbnailDataWithSize(const ThumbnailSize(180, 180)),
+        future: item.getThumbnail(width: 180, height: 180),
         builder: (context, snapshot) {
           if (snapshot.hasData && snapshot.data != null) {
             return Image.memory(

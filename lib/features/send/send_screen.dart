@@ -6,11 +6,14 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:go_router/go_router.dart';
+import 'package:uuid/uuid.dart';
 import 'package:path/path.dart' as p;
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_icons.dart';
 import '../../shared/widgets/svg_icon_widget.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/models/transfer_model.dart';
+import '../../core/services/transfer_service.dart';
 import '../../core/services/media_picker_service.dart';
 import '../../core/services/apps_service.dart';
 import 'widgets/media_thumbnail_widget.dart';
@@ -2125,77 +2128,172 @@ class _SendScreenState extends ConsumerState<SendScreen>
 
           const SizedBox(width: 10),
 
-          // Send button
-          GestureDetector(
-            onTap: () async {
-              // Ensure all files have real physical file paths resolved before navigating to connect
-              final List<String> paths = [];
-              for (final f in _selectedFiles) {
-                if (f.path.isNotEmpty && await File(f.path).exists()) {
-                  paths.add(f.path);
-                } else {
-                  MediaItem? found;
-                  for (final list in _mediaCache.values) {
-                    for (final m in list) {
-                      if (m.name == f.name || m.id == f.path) {
-                        found = m;
-                        break;
-                      }
-                    }
-                    if (found != null) break;
-                  }
-                  if (found == null) {
-                    for (final m in _deviceMedia) {
-                      if (m.name == f.name || m.id == f.path) {
-                        found = m;
-                        break;
-                      }
-                    }
-                  }
-                  if (found != null) {
-                    final realFile = await found.getFile();
-                    if (realFile != null && await realFile.exists()) {
-                      paths.add(realFile.path);
-                    }
-                  } else {
-                    paths.add(f.path);
-                  }
-                }
-              }
-              ref.read(selectedFilesProvider.notifier).state =
-                  paths.isNotEmpty ? paths : _selectedFiles.map((f) => f.path).toList();
-              if (!context.mounted) return;
-              context.go('/home/connect');
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 11),
-              decoration: BoxDecoration(
-                gradient: AppColors.primaryGradient,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.primary.withOpacity(0.35),
-                    blurRadius: 12,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
+          // Send button (supports direct continuous transfer if already paired with a device)
+          Builder(
+            builder: (ctx) {
+              final connectionState = ref.watch(connectionStateProvider);
+              final activeTargetIp = connectionState.connectedDeviceIp;
+              final activeTargetName = connectionState.connectedDeviceName ?? 'Connected Device';
+              final isDirect = activeTargetIp != null && activeTargetIp.isNotEmpty;
+
+              return Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  SvgIconWidget(svgPath: AppIcons.send, size: 16, color: Colors.white),
-                  const SizedBox(width: 8),
-                  const Text(
-                    'Send Pool',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
+                  if (isDirect)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Tooltip(
+                        message: 'Disconnect / Choose another device',
+                        child: InkWell(
+                          onTap: () {
+                            ref.read(connectionStateProvider.notifier).disconnect();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Disconnected from previous session.'),
+                                duration: Duration(seconds: 1),
+                              ),
+                            );
+                          },
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: context.cardColor,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: context.borderColor),
+                            ),
+                            child: const Icon(Icons.swap_horiz_rounded, size: 18, color: AppColors.textMuted),
+                          ),
+                        ),
+                      ),
+                    ),
+                  GestureDetector(
+                    onTap: () async {
+                      // Ensure all files have real physical file paths resolved
+                      final List<String> paths = [];
+                      for (final f in _selectedFiles) {
+                        if (f.path.isNotEmpty && await File(f.path).exists()) {
+                          paths.add(f.path);
+                        } else {
+                          MediaItem? found;
+                          for (final list in _mediaCache.values) {
+                            for (final m in list) {
+                              if (m.name == f.name || m.id == f.path) {
+                                found = m;
+                                break;
+                              }
+                            }
+                            if (found != null) break;
+                          }
+                          if (found == null) {
+                            for (final m in _deviceMedia) {
+                              if (m.name == f.name || m.id == f.path) {
+                                found = m;
+                                break;
+                              }
+                            }
+                          }
+                          if (found != null) {
+                            final realFile = await found.getFile();
+                            if (realFile != null && await realFile.exists()) {
+                              paths.add(realFile.path);
+                            }
+                          } else {
+                            paths.add(f.path);
+                          }
+                        }
+                      }
+
+                      final finalPaths = paths.isNotEmpty ? paths : _selectedFiles.map((f) => f.path).toList();
+                      if (finalPaths.isEmpty) return;
+
+                      if (isDirect) {
+                        // Direct continuous send to the active partner device!
+                        final transferId = const Uuid().v4();
+                        final profile = ref.read(userProfileProvider);
+                        final fileName = p.basename(finalPaths.first);
+                        final firstFile = File(finalPaths.first);
+                        final fileSize = await firstFile.exists() ? await firstFile.length() : 0;
+
+                        final model = TransferModel(
+                          id: transferId,
+                          fileName: finalPaths.length == 1 ? fileName : '$fileName and ${finalPaths.length - 1} more',
+                          fileSize: fileSize,
+                          mimeType: 'application/octet-stream',
+                          senderName: profile.name,
+                          receiverName: activeTargetName,
+                          status: TransferStatus.inProgress,
+                          createdAt: DateTime.now(),
+                          direction: TransferDirection.sending,
+                          filePath: finalPaths.first,
+                        );
+
+                        ref.read(activeTransfersProvider.notifier).add(model);
+
+                        ref.read(transferServiceProvider).sendFiles(
+                          filePaths: finalPaths,
+                          targetIp: activeTargetIp,
+                          senderName: profile.name,
+                          onFileProgress: (fName, sent, total) {
+                            ref.read(activeTransfersProvider.notifier).updateProgress(transferId, sent, total);
+                          },
+                          onFileVerifying: (fName) {
+                            ref.read(activeTransfersProvider.notifier).setVerifying(transferId);
+                          },
+                          onFileComplete: (fName) {},
+                          onFileError: (fName, err) {
+                            ref.read(activeTransfersProvider.notifier).fail(transferId, '$fName: $err');
+                          },
+                          onAllComplete: () {
+                            ref.read(activeTransfersProvider.notifier).complete(transferId, finalPaths.first);
+                          },
+                        );
+
+                        if (!context.mounted) return;
+                        context.go('/home/transfer/$transferId');
+                      } else {
+                        ref.read(selectedFilesProvider.notifier).state = finalPaths;
+                        if (!context.mounted) return;
+                        context.go('/home/connect');
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
+                      decoration: BoxDecoration(
+                        gradient: AppColors.primaryGradient,
+                        borderRadius: BorderRadius.circular(12),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AppColors.primary.withOpacity(0.35),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isDirect ? Icons.bolt_rounded : Icons.send_rounded,
+                            size: 16,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            isDirect ? 'Send to $activeTargetName' : 'Send Pool',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
-              ),
-            ),
+              );
+            },
           ),
         ],
       ),
