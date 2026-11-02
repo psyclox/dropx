@@ -100,6 +100,24 @@ class MainActivity: FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "scanMediaFile" -> {
+                    val path = call.argument<String>("path")
+                    if (path != null) {
+                        try {
+                            android.media.MediaScannerConnection.scanFile(
+                                applicationContext,
+                                arrayOf(path),
+                                null,
+                                null
+                            )
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    } else {
+                        result.success(false)
+                    }
+                }
                 "acquireMulticastLock" -> {
                     try {
                         if (multicastLock == null) {

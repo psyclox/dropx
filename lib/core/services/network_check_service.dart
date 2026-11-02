@@ -70,6 +70,15 @@ class NetworkCheckService {
     }
   }
 
+  /// Trigger Android MediaStore indexer so photos/videos immediately appear in Gallery
+  static Future<void> scanMediaFile(String path) async {
+    if (Platform.isAndroid) {
+      try {
+        await _channel.invokeMethod('scanMediaFile', {'path': path});
+      } catch (_) {}
+    }
+  }
+
   /// Check whether the device is currently connected to a local Wi-Fi / Ethernet network
   /// (Explicitly excludes cellular mobile data which cannot do local P2P transfers)
   static Future<bool> isWifiOrEthernetConnected() async {

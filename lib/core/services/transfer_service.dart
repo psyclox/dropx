@@ -241,6 +241,7 @@ class TransferService {
         
         // Smooth verification transition so user sees integrity verified
         await Future.delayed(const Duration(milliseconds: 300));
+        await NetworkCheckService.scanMediaFile(filePath);
         _onComplete?.call(transferId, filePath);
         return Response.ok(jsonEncode({'success': true, 'savedPath': filePath}));
       } catch (e) {
@@ -270,6 +271,11 @@ class TransferService {
     final file = File(filePath);
     if (!await file.exists()) {
       onError('File not found: $filePath');
+      return;
+    }
+
+    if (targetIp.trim().isEmpty || targetIp == 'My Device' || targetIp == 'Target Device') {
+      onError('Target device IP is invalid. Please select or scan a receiver.');
       return;
     }
     
@@ -331,10 +337,14 @@ class TransferService {
         await Future.delayed(const Duration(milliseconds: 300));
         onComplete(transferId);
       } else {
-        onError('Upload failed with status: ${uploadRes.statusCode}');
+        onError('Upload rejected by receiver (HTTP ${uploadRes.statusCode})');
       }
     } catch (e) {
-      onError('Transfer failed: $e');
+      if (e is SocketException) {
+        onError('Cannot connect to receiver at $targetIp:$kTransferPort. Ensure both devices are on the same Wi-Fi or Hotspot and the receiver is on the Receive screen.');
+      } else {
+        onError('Transfer failed: $e');
+      }
     } finally {
       client.close();
     }
@@ -360,6 +370,7 @@ class TransferService {
     }
 
     int accumulatedBytes = 0;
+    bool hasFailed = false;
 
     for (int i = 0; i < filePaths.length; i++) {
       final filePath = filePaths[i];
@@ -393,10 +404,18 @@ class TransferService {
           accumulatedBytes += fileSize;
           onFileComplete(fileName);
         },
-        onError: (err) => onFileError(fileName, err),
+        onError: (err) {
+          hasFailed = true;
+          onFileError(fileName, err);
+        },
       );
+
+      if (hasFailed) break;
     }
-    onAllComplete();
+
+    if (!hasFailed) {
+      onAllComplete();
+    }
   }
 
   Future<String> _getDownloadPath() async {
@@ -519,7 +538,7 @@ class DiscoveryService {
     // Active TCP Gateway & Subnet Probing:
     // Guarantees discovery across Android SoftAP hotspots and routers where UDP broadcast is blocked
     _probeTimer?.cancel();
-    _probeTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+    _probeTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       probeGatewayAndSubnet();
     });
     probeGatewayAndSubnet();
@@ -537,9 +556,12 @@ class DiscoveryService {
       targets.add(gw);
     }
 
-    // 2. Standard Android Hotspot Host IPs
-    targets.add('192.168.43.1');
-    targets.add('192.168.49.1');
+    // 2. Standard Mobile Hotspot Host IPs across Android, Windows, and iOS
+    targets.add('192.168.43.1');  // Standard Android Hotspot Host
+    targets.add('192.168.137.1'); // Windows PC Mobile Hotspot Host
+    targets.add('192.168.49.1');  // Wi-Fi Direct Host
+    targets.add('192.168.50.1');  // MIUI / HyperOS Hotspot Host
+    targets.add('172.20.10.1');   // iOS Hotspot Host
 
     // 3. Subnet neighbors (.1 and immediate connected client pool)
     final myIp = await NetworkCheckService.getValidLocalIp();
@@ -550,15 +572,15 @@ class DiscoveryService {
         targets.add('$prefix.1');
         final lastOctet = int.tryParse(parts[3]) ?? 0;
         if (lastOctet == 1) {
-          // If this device is the AP host, probe immediate connected clients (.2 to .5)
-          for (int i = 2; i <= 5; i++) {
+          // If this device is the AP host, probe immediate connected clients (.2 to .10)
+          for (int i = 2; i <= 10; i++) {
             targets.add('$prefix.$i');
           }
         }
       }
     }
 
-    _probeClient ??= HttpClient()..connectionTimeout = const Duration(milliseconds: 600);
+    _probeClient ??= HttpClient()..connectionTimeout = const Duration(milliseconds: 2000);
     for (final ip in targets) {
       if (ip == myIp) continue;
       _probeIp(_probeClient!, ip);

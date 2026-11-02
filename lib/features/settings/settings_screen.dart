@@ -157,7 +157,7 @@ class SettingsScreen extends ConsumerWidget {
                           icon: AppIcons.info,
                           iconColor: AppColors.primaryLight,
                           title: 'About',
-                          subtitle: 'Version 1.0.0 • Offline P2P Engine',
+                          subtitle: 'Version $kAppVersion • Offline P2P Engine',
                           onTap: () => _showAboutDialog(context),
                           trailing: Icon(
                             Icons.chevron_right_rounded,
@@ -319,7 +319,7 @@ class SettingsScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              'v1.0.0 • Android & Windows Client',
+              'v$kAppVersion • Android & Windows Client',
               style: TextStyle(
                 fontSize: 11,
                 color: ctx.textMutedColor,

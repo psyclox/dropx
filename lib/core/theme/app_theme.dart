@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+const String kAppVersion = '1.0.1 (Build 2)';
+
 class AppColors {
   // Primary gradient colors
   static const Color primary = Color(0xFF4F6EFF);

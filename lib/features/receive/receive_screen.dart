@@ -188,10 +188,35 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
                     child: Column(
                       children: [
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 16),
                         if (!_isNetworkReady)
                           _buildOfflineWarningCard(context)
                         else ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                            decoration: BoxDecoration(
+                              color: AppColors.accent.withOpacity(0.08),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: AppColors.accent.withOpacity(0.25)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.wifi_tethering_rounded, size: 16, color: AppColors.accent),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Receiver Mode: Ready to receive. Ask sender to scan your QR code.',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: context.textPrimaryColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
                           _buildStatusCard(context, profile),
                           const SizedBox(height: 24),
                           _buildQrSection(context, profile),

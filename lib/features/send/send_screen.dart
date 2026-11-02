@@ -2230,6 +2230,7 @@ class _SendScreenState extends ConsumerState<SendScreen>
 
                         ref.read(activeTransfersProvider.notifier).add(model);
 
+                        bool transferFailed = false;
                         ref.read(transferServiceProvider).sendFiles(
                           filePaths: finalPaths,
                           targetIp: activeTargetIp,
@@ -2242,10 +2243,13 @@ class _SendScreenState extends ConsumerState<SendScreen>
                           },
                           onFileComplete: (fName) {},
                           onFileError: (fName, err) {
+                            transferFailed = true;
                             ref.read(activeTransfersProvider.notifier).fail(transferId, '$fName: $err');
                           },
                           onAllComplete: () {
-                            ref.read(activeTransfersProvider.notifier).complete(transferId, finalPaths.first);
+                            if (!transferFailed) {
+                              ref.read(activeTransfersProvider.notifier).complete(transferId, finalPaths.first);
+                            }
                           },
                         );
 

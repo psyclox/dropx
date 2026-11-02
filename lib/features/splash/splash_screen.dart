@@ -100,7 +100,7 @@ class _SplashScreenState extends State<SplashScreen>
                 builder: (_, __) => Opacity(
                   opacity: _textController.value,
                   child: const Text(
-                    'v1.0.0',
+                    'v$kAppVersion',
                     style: TextStyle(
                       color: AppColors.textMuted,
                       fontSize: 12,

@@ -236,37 +236,67 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
 
   Widget _buildConnectionOptions(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Column(
         children: [
-          Expanded(
-            child: _ConnectionOptionCard(
-              icon: AppIcons.hotspot,
-              label: 'Create Hotspot',
-              subtitle: 'Be the host',
-              color: AppColors.primary,
-              onTap: () => _showHotspotDialog(context),
+          // Connection roles guide banner
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              color: AppColors.primary.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.primary.withOpacity(0.25)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.info_outline_rounded, size: 16, color: AppColors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Offline Guide: Receiver turns ON Hotspot • Sender joins it via Wi-Fi',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: context.textPrimaryColor,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _ConnectionOptionCard(
-              icon: AppIcons.wifi,
-              label: 'Join Hotspot',
-              subtitle: 'Connect to host',
-              color: AppColors.accent,
-              onTap: () => _showJoinDialog(context),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _ConnectionOptionCard(
-              icon: AppIcons.qrCode,
-              label: 'Manual IP',
-              subtitle: 'Enter address',
-              color: AppColors.secondary,
-              onTap: () => _showManualIPDialog(context),
-            ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _ConnectionOptionCard(
+                  icon: AppIcons.scan,
+                  label: 'Scan QR Code',
+                  subtitle: 'Instant connect',
+                  color: AppColors.primary,
+                  onTap: () => _showQrScanner(context),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _ConnectionOptionCard(
+                  icon: AppIcons.wifi,
+                  label: 'Join Hotspot',
+                  subtitle: 'Receiver Wi-Fi',
+                  color: AppColors.accent,
+                  onTap: () => _showJoinDialog(context),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _ConnectionOptionCard(
+                  icon: AppIcons.hotspot,
+                  label: 'Manual IP',
+                  subtitle: 'Enter address',
+                  color: AppColors.secondary,
+                  onTap: () => _showManualIPDialog(context),
+                ),
+              ),
+            ],
           ),
         ],
       ).animate().fadeIn(delay: 200.ms).slideY(begin: 0.2),
@@ -561,6 +591,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       ref.read(connectionStateProvider.notifier).setClientMode(targetIp, deviceName);
 
       // Start background send
+      bool transferFailed = false;
       ref.read(transferServiceProvider).sendFiles(
         filePaths: selectedPaths,
         targetIp: targetIp,
@@ -579,10 +610,13 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
           // File completed
         },
         onFileError: (fName, err) {
+          transferFailed = true;
           ref.read(activeTransfersProvider.notifier).fail(transferId, '$fName: $err');
         },
         onAllComplete: () {
-          ref.read(activeTransfersProvider.notifier).complete(transferId, selectedPaths.first);
+          if (!transferFailed) {
+            ref.read(activeTransfersProvider.notifier).complete(transferId, selectedPaths.first);
+          }
         },
       );
 
@@ -592,17 +626,6 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       if (!mounted) return;
       context.go('/home/transfer/new', extra: device);
     }
-  }
-
-  void _showHotspotDialog(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: context.cardColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => _HotspotSheet(),
-    );
   }
 
   void _showJoinDialog(BuildContext context) {
@@ -1073,60 +1096,6 @@ class _DeviceCardState extends State<_DeviceCard> {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-// ─── Hotspot Sheet ────────────────────────────────────────────────────────────
-
-class _HotspotSheet extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + MediaQuery.of(context).padding.bottom),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.wifi_tethering_rounded, color: AppColors.primary, size: 28),
-              const SizedBox(width: 12),
-              Text(
-                'Personal Hotspot',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: context.textPrimaryColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            'Turn on Portable Hotspot in Android Settings so nearby devices can join and share files with you offline at maximum speed.',
-            style: TextStyle(color: context.textSecondaryColor, fontSize: 13, height: 1.4),
-          ),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: () {
-                Navigator.pop(context);
-                NetworkCheckService.openNetworkSettings(hotspot: true);
-              },
-              icon: const Icon(Icons.settings_rounded, size: 18),
-              label: const Text('Open Hotspot Settings'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

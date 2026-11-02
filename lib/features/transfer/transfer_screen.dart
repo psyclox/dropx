@@ -567,11 +567,11 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
           if (transfer.isCompleted && transfer.filePath != null) ...[
             const SizedBox(height: 12),
             _DetailRow(
-              label: 'Saved To',
+              label: transfer.direction == TransferDirection.sending ? 'Sent File' : 'Saved To',
               value: transfer.filePath!.length > 40
                   ? '...${transfer.filePath!.substring(transfer.filePath!.length - 37)}'
                   : transfer.filePath!,
-              iconPath: AppIcons.folder,
+              iconPath: transfer.direction == TransferDirection.sending ? AppIcons.file : AppIcons.folder,
             ),
           ],
           if (transfer.checksum != null) ...[
@@ -597,7 +597,7 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
 
     return Column(
       children: [
-        if (transfer.filePath != null) ...[
+        if (!isSending && transfer.filePath != null) ...[
           _ActionButton(
             label: 'Open Received File',
             iconPath: AppIcons.open,
@@ -620,10 +620,8 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
           _ActionButton(
             label: 'Send More Files to $partnerName',
             iconPath: AppIcons.send,
-            gradient: transfer.filePath == null ? AppColors.primaryGradient : null,
-            color: transfer.filePath != null ? AppColors.bgCard : null,
-            borderColor: transfer.filePath != null ? AppColors.border : null,
-            textColor: transfer.filePath != null ? AppColors.textPrimary : Colors.white,
+            gradient: AppColors.primaryGradient,
+            textColor: Colors.white,
             onTap: () => context.go('/home/send'),
           ),
           const SizedBox(height: 10),
@@ -653,10 +651,10 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
     return Column(
       children: [
         _ActionButton(
-          label: 'Retry',
+          label: 'Retry Connection & Send',
           iconPath: AppIcons.refresh,
           gradient: AppColors.primaryGradient,
-          onTap: () {},
+          onTap: () => context.go('/home/connect'),
         ),
         const SizedBox(height: 10),
         _ActionButton(
