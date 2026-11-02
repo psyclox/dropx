@@ -38,7 +38,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
     final transfers = ref.watch(activeTransfersProvider);
 
     return Scaffold(
-      backgroundColor: AppColors.bgBase,
+      backgroundColor: context.baseColor,
       body: SafeArea(
         child: Column(
           children: [
@@ -72,17 +72,17 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
               width: 38,
               height: 38,
               decoration: BoxDecoration(
-                color: AppColors.bgCard,
+                color: context.cardColor,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.border),
+                border: Border.all(color: context.borderColor),
               ),
               child: Center(
-                child: SvgIconWidget(svgPath: AppIcons.back, size: 18, color: AppColors.textSecondary),
+                child: SvgIconWidget(svgPath: AppIcons.back, size: 18, color: context.textSecondaryColor),
               ),
             ),
           ),
           const SizedBox(width: 14),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -91,7 +91,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
+                    color: context.textPrimaryColor,
                     letterSpacing: -0.3,
                   ),
                 ),
@@ -103,9 +103,9 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: AppColors.bgCard,
+                color: context.cardColor,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.border),
+                border: Border.all(color: context.borderColor),
               ),
               child: const Text(
                 'Clear All',
@@ -127,23 +127,23 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
       child: Container(
         decoration: BoxDecoration(
-          color: AppColors.bgCard,
+          color: context.cardColor,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: AppColors.border),
+          border: Border.all(color: context.borderColor),
         ),
         child: Row(
           children: [
             const SizedBox(width: 14),
-            SvgIconWidget(svgPath: AppIcons.search, size: 18, color: AppColors.textMuted),
+            SvgIconWidget(svgPath: AppIcons.search, size: 18, color: context.textMutedColor),
             Expanded(
               child: TextField(
                 onChanged: (val) => setState(() => _searchQuery = val),
-                style: const TextStyle(color: AppColors.textPrimary, fontSize: 14),
-                decoration: const InputDecoration(
+                style: TextStyle(color: context.textPrimaryColor, fontSize: 14),
+                decoration: InputDecoration(
                   hintText: 'Search transfers...',
-                  hintStyle: TextStyle(color: AppColors.textDisabled),
+                  hintStyle: TextStyle(color: context.textMutedColor),
                   border: InputBorder.none,
-                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
                 ),
               ),
             ),
@@ -167,9 +167,9 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
       child: Container(
         padding: const EdgeInsets.all(4),
         decoration: BoxDecoration(
-          color: AppColors.bgCard,
+          color: context.cardColor,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: AppColors.border),
+          border: Border.all(color: context.borderColor),
         ),
         child: TabBar(
           controller: _tabController,
@@ -189,7 +189,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
             fontFamily: 'Inter',
           ),
           labelColor: Colors.white,
-          unselectedLabelColor: AppColors.textMuted,
+          unselectedLabelColor: context.textMutedColor,
           dividerColor: Colors.transparent,
           tabs: const [
             Tab(text: 'All'),
@@ -242,27 +242,27 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
             width: 80,
             height: 80,
             decoration: BoxDecoration(
-              color: AppColors.bgCard,
+              color: context.cardColor,
               shape: BoxShape.circle,
-              border: Border.all(color: AppColors.border),
+              border: Border.all(color: context.borderColor),
             ),
             child: Center(
-              child: SvgIconWidget(svgPath: AppIcons.history, size: 34, color: AppColors.textMuted),
+              child: SvgIconWidget(svgPath: AppIcons.history, size: 34, color: context.textMutedColor),
             ),
           ).animate().scale(curve: Curves.elasticOut),
           const SizedBox(height: 16),
-          const Text(
+          Text(
             'No transfers here',
             style: TextStyle(
-              color: AppColors.textSecondary,
+              color: context.textSecondaryColor,
               fontSize: 16,
               fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             'Your file transfers will appear here',
-            style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+            style: TextStyle(color: context.textMutedColor, fontSize: 12),
           ),
         ],
       ),
@@ -273,17 +273,17 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.bgModal,
+        backgroundColor: context.cardColor,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Clear All History?', style: TextStyle(color: AppColors.textPrimary)),
-        content: const Text(
+        title: Text('Clear All History?', style: TextStyle(color: context.textPrimaryColor)),
+        content: Text(
           'This will remove all transfer records. Files won\'t be deleted.',
-          style: TextStyle(color: AppColors.textSecondary),
+          style: TextStyle(color: context.textSecondaryColor),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
+            child: Text('Cancel', style: TextStyle(color: context.textMutedColor)),
           ),
           TextButton(
             onPressed: () {
@@ -380,9 +380,9 @@ class _HistoryCardState extends State<_HistoryCard> {
           child: Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: AppColors.bgCard,
+              color: context.cardColor,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.border),
+              border: Border.all(color: context.borderColor),
             ),
             child: Row(
               children: [
@@ -406,7 +406,7 @@ class _HistoryCardState extends State<_HistoryCard> {
                           width: 16,
                           height: 16,
                           decoration: BoxDecoration(
-                            color: AppColors.bgBase,
+                            color: context.baseColor,
                             shape: BoxShape.circle,
                           ),
                           child: Center(
@@ -431,8 +431,8 @@ class _HistoryCardState extends State<_HistoryCard> {
                         widget.transfer.fileName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppColors.textPrimary,
+                        style: TextStyle(
+                          color: context.textPrimaryColor,
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
@@ -442,8 +442,8 @@ class _HistoryCardState extends State<_HistoryCard> {
                         children: [
                           Text(
                             widget.transfer.sizeLabel,
-                            style: const TextStyle(
-                              color: AppColors.textMuted,
+                            style: TextStyle(
+                              color: context.textMutedColor,
                               fontSize: 11,
                             ),
                           ),
@@ -451,16 +451,16 @@ class _HistoryCardState extends State<_HistoryCard> {
                           Container(
                             width: 3,
                             height: 3,
-                            decoration: const BoxDecoration(
+                            decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: AppColors.textMuted,
+                              color: context.textMutedColor,
                             ),
                           ),
                           const SizedBox(width: 8),
                           Text(
                             widget.transfer.senderName,
-                            style: const TextStyle(
-                              color: AppColors.textMuted,
+                            style: TextStyle(
+                              color: context.textMutedColor,
                               fontSize: 11,
                             ),
                           ),
@@ -495,7 +495,7 @@ class _HistoryCardState extends State<_HistoryCard> {
                         width: 60,
                         child: LinearProgressIndicator(
                           value: widget.transfer.progress,
-                          backgroundColor: AppColors.border,
+                          backgroundColor: context.borderColor,
                           color: AppColors.primary,
                           minHeight: 2,
                           borderRadius: BorderRadius.circular(1),

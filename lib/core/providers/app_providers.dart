@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
+import '../services/storage_service.dart';
 
 // ─── App State ──────────────────────────────────────────────────────────────
 
@@ -104,6 +106,7 @@ class AppSettings {
   final bool wifiOnlyMode;
   final String receiveSavePath;
   final bool showTransferSpeed;
+  final ThemeMode themeMode;
   
   const AppSettings({
     this.autoAccept = false,
@@ -113,6 +116,7 @@ class AppSettings {
     this.wifiOnlyMode = false,
     this.receiveSavePath = '',
     this.showTransferSpeed = true,
+    this.themeMode = ThemeMode.dark,
   });
   
   AppSettings copyWith({
@@ -123,6 +127,7 @@ class AppSettings {
     bool? wifiOnlyMode,
     String? receiveSavePath,
     bool? showTransferSpeed,
+    ThemeMode? themeMode,
   }) {
     return AppSettings(
       autoAccept: autoAccept ?? this.autoAccept,
@@ -132,6 +137,7 @@ class AppSettings {
       wifiOnlyMode: wifiOnlyMode ?? this.wifiOnlyMode,
       receiveSavePath: receiveSavePath ?? this.receiveSavePath,
       showTransferSpeed: showTransferSpeed ?? this.showTransferSpeed,
+      themeMode: themeMode ?? this.themeMode,
     );
   }
 }
@@ -143,14 +149,33 @@ class AppSettingsNotifier extends StateNotifier<AppSettings> {
   
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
+    final themeStr = prefs.getString('theme_mode') ?? 'dark';
+    ThemeMode loadedTheme;
+    switch (themeStr) {
+      case 'light':
+        loadedTheme = ThemeMode.light;
+        break;
+      case 'system':
+        loadedTheme = ThemeMode.system;
+        break;
+      default:
+        loadedTheme = ThemeMode.dark;
+    }
+
+    String defaultPath = prefs.getString('receive_path') ?? '';
+    if (defaultPath.isEmpty) {
+      defaultPath = await StorageService.getDropXDirectoryPath();
+    }
+
     state = AppSettings(
       autoAccept: prefs.getBool('auto_accept') ?? false,
       showNotifications: prefs.getBool('show_notifications') ?? true,
       soundEnabled: prefs.getBool('sound_enabled') ?? true,
       keepScreenOn: prefs.getBool('keep_screen_on') ?? true,
       wifiOnlyMode: prefs.getBool('wifi_only') ?? false,
-      receiveSavePath: prefs.getString('receive_path') ?? '',
+      receiveSavePath: defaultPath,
       showTransferSpeed: prefs.getBool('show_speed') ?? true,
+      themeMode: loadedTheme,
     );
   }
   
@@ -163,7 +188,21 @@ class AppSettingsNotifier extends StateNotifier<AppSettings> {
     await prefs.setBool('wifi_only', settings.wifiOnlyMode);
     await prefs.setString('receive_path', settings.receiveSavePath);
     await prefs.setBool('show_speed', settings.showTransferSpeed);
+    final themeStr = settings.themeMode == ThemeMode.light
+        ? 'light'
+        : settings.themeMode == ThemeMode.system
+            ? 'system'
+            : 'dark';
+    await prefs.setString('theme_mode', themeStr);
     state = settings;
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    await update(state.copyWith(themeMode: mode));
+  }
+
+  Future<void> setReceiveSavePath(String path) async {
+    await update(state.copyWith(receiveSavePath: path));
   }
   
   void toggle(String key) async {
@@ -278,3 +317,7 @@ class ConnectionStateNotifier extends StateNotifier<ConnectionState> {
     state = const ConnectionState();
   }
 }
+
+// ─── Selected Files for Transfer ───────────────────────────────────────────
+
+final selectedFilesProvider = StateProvider<List<String>>((ref) => []);

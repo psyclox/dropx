@@ -8,6 +8,7 @@ analyzer:
     - "**/*.freezed.dart"
     - android/**
     - windows/**
+    - "test_junc/**"
   errors:
     deprecated_member_use: ignore
 

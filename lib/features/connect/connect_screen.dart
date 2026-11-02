@@ -1,14 +1,23 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
+import 'package:uuid/uuid.dart';
+import 'package:path/path.dart' as p;
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_icons.dart';
 import '../../shared/widgets/svg_icon_widget.dart';
 import '../../shared/widgets/dropx_logo.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/services/transfer_service.dart';
+import '../../core/services/network_check_service.dart';
+import '../../core/models/transfer_model.dart';
+import '../../core/models/device_model.dart';
 
 class ConnectScreen extends ConsumerStatefulWidget {
   const ConnectScreen({super.key});
@@ -22,6 +31,10 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
   late AnimationController _scanController;
   late AnimationController _pulseController;
   bool _isScanning = false;
+  bool _isNetworkReady = false;
+  StreamSubscription? _connectivitySub;
+  StreamSubscription? _discoverySub;
+  Timer? _pollTimer;
 
   @override
   void initState() {
@@ -36,14 +49,49 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
     
-    _startScanning();
+    _checkNetworkAndScan();
+
+    _connectivitySub = Connectivity().onConnectivityChanged.listen((_) {
+      _checkNetworkAndScan();
+    });
+
+    // Continuous background poll to detect network or hotspot toggle immediately
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      _checkNetworkAndScan();
+    });
   }
 
   @override
   void dispose() {
     _scanController.dispose();
     _pulseController.dispose();
+    _connectivitySub?.cancel();
+    _discoverySub?.cancel();
+    _pollTimer?.cancel();
+    ref.read(discoveryServiceProvider).stopBroadcasting();
     super.dispose();
+  }
+
+  Future<void> _checkNetworkAndScan() async {
+    final status = await NetworkCheckService.getNetworkStatus();
+    final ready = status.isReadyForSharing;
+
+    if (mounted) {
+      setState(() {
+        _isNetworkReady = ready;
+      });
+    }
+
+    if (ready) {
+      if (!_isScanning) {
+        _startScanning();
+      }
+    } else {
+      if (_isScanning) {
+        setState(() => _isScanning = false);
+        ref.read(discoveryServiceProvider).stopBroadcasting();
+      }
+    }
   }
 
   Future<void> _startScanning() async {
@@ -57,7 +105,8 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       deviceId: profile.deviceId,
     );
     
-    discovery.discoveredDevices.listen((device) {
+    _discoverySub?.cancel();
+    _discoverySub = discovery.discoveredDevices.listen((device) {
       ref.read(discoveredDevicesProvider.notifier).addOrUpdate(device);
     });
   }
@@ -67,7 +116,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
     final devices = ref.watch(discoveredDevicesProvider);
     
     return Scaffold(
-      backgroundColor: AppColors.bgBase,
+      backgroundColor: context.baseColor,
       body: Stack(
         children: [
           // Scanning animation background
@@ -116,17 +165,17 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
               width: 38,
               height: 38,
               decoration: BoxDecoration(
-                color: AppColors.bgCard,
+                color: context.cardColor,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.border),
+                border: Border.all(color: context.borderColor),
               ),
               child: Center(
-                child: SvgIconWidget(svgPath: AppIcons.back, size: 18, color: AppColors.textSecondary),
+                child: SvgIconWidget(svgPath: AppIcons.back, size: 18, color: context.textSecondaryColor),
               ),
             ),
           ),
           const SizedBox(width: 14),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -135,13 +184,13 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w700,
-                    color: AppColors.textPrimary,
+                    color: context.textPrimaryColor,
                     letterSpacing: -0.3,
                   ),
                 ),
                 Text(
                   'Find nearby devices to share',
-                  style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                  style: TextStyle(fontSize: 12, color: context.textMutedColor),
                 ),
               ],
             ),
@@ -153,9 +202,9 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
-                color: AppColors.bgCard,
+                color: context.cardColor,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.border),
+                border: Border.all(color: context.borderColor),
               ),
               child: Row(
                 children: [
@@ -230,10 +279,12 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
                 height: 8,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: _isScanning
-                      ? AppColors.success.withOpacity(0.6 + _pulseController.value * 0.4)
-                      : AppColors.textMuted,
-                  boxShadow: _isScanning
+                  color: !_isNetworkReady
+                      ? AppColors.warning
+                      : (_isScanning
+                          ? AppColors.success.withOpacity(0.6 + _pulseController.value * 0.4)
+                          : AppColors.textMuted),
+                  boxShadow: _isScanning && _isNetworkReady
                       ? [
                           BoxShadow(
                             color: AppColors.success.withOpacity(0.4),
@@ -248,15 +299,17 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
           ),
           const SizedBox(width: 8),
           Text(
-            _isScanning ? 'Scanning for devices...' : 'Scan stopped',
-            style: const TextStyle(
-              color: AppColors.textMuted,
+            !_isNetworkReady
+                ? 'Offline • Connect to Wi-Fi or Hotspot'
+                : (_isScanning ? 'Scanning for nearby devices...' : 'Scan stopped'),
+            style: TextStyle(
+              color: !_isNetworkReady ? AppColors.warning : AppColors.textMuted,
               fontSize: 12,
               fontWeight: FontWeight.w500,
             ),
           ),
           const Spacer(),
-          if (count > 0)
+          if (count > 0 && _isNetworkReady)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
@@ -275,7 +328,10 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
             ),
           const SizedBox(width: 8),
           GestureDetector(
-            onTap: () => ref.read(discoveredDevicesProvider.notifier).clear(),
+            onTap: () {
+              ref.read(discoveredDevicesProvider.notifier).clear();
+              _checkNetworkAndScan();
+            },
             child: SvgIconWidget(svgPath: AppIcons.refresh, size: 18, color: AppColors.textMuted),
           ),
         ],
@@ -284,6 +340,98 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
   }
 
   Widget _buildScanningState() {
+    if (!_isNetworkReady) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 420),
+            padding: const EdgeInsets.all(28),
+            decoration: BoxDecoration(
+              color: context.cardColor,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: AppColors.warning.withOpacity(0.4), width: 1.5),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.06),
+                  blurRadius: 20,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 70,
+                  height: 70,
+                  decoration: BoxDecoration(
+                    color: AppColors.warning.withOpacity(0.12),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Center(
+                    child: Icon(Icons.wifi_off_rounded, color: AppColors.warning, size: 36),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  'Wi-Fi is Turned Off',
+                  style: TextStyle(
+                    color: context.textPrimaryColor,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'DropX requires Wi-Fi to discover devices and send files directly.\n\nConnect to the Receiver\'s Hotspot or join your local Wi-Fi router.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: context.textMutedColor,
+                    fontSize: 13,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                ElevatedButton.icon(
+                  onPressed: () => NetworkCheckService.openNetworkSettings(),
+                  icon: const Icon(Icons.wifi_rounded, size: 18),
+                  label: const Text('Turn On Wi-Fi'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(46),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () => _showJoinDialog(context),
+                  icon: const Icon(Icons.wifi_tethering_rounded, size: 18),
+                  label: const Text('Connect to Receiver\'s Hotspot'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.primary,
+                    side: const BorderSide(color: AppColors.primary),
+                    minimumSize: const Size.fromHeight(46),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextButton.icon(
+                  onPressed: () => _showQrScanner(context),
+                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                  label: const Text('Or Scan Receiver QR Code Directly'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.textSecondaryColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -320,8 +468,8 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
                       height: 80,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: AppColors.bgCard,
-                        border: Border.all(color: AppColors.border, width: 2),
+                        color: context.cardColor,
+                        border: Border.all(color: context.borderColor, width: 2),
                       ),
                       child: const Center(
                         child: DropXLogo(
@@ -337,20 +485,20 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
             },
           ),
           const SizedBox(height: 24),
-          const Text(
+          Text(
             'Searching for devices...',
             style: TextStyle(
-              color: AppColors.textSecondary,
+              color: context.textSecondaryColor,
               fontSize: 16,
               fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'Make sure the other device has\nDropX open and is nearby',
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: AppColors.textMuted,
+              color: context.textMutedColor,
               fontSize: 13,
               height: 1.5,
             ),
@@ -370,20 +518,74 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
         final device = devices[index];
         return _DeviceCard(
           device: device,
-          onConnect: () => _connectToDevice(device, context),
+          onConnect: () => _connectToDevice(device),
         ).animate().fadeIn(delay: Duration(milliseconds: index * 80)).slideX(begin: 0.3);
       },
     );
   }
 
-  void _connectToDevice(dynamic device, BuildContext context) {
-    context.go('/home/transfer/new', extra: device);
+  void _connectToDevice(dynamic device) async {
+    final selectedPaths = ref.read(selectedFilesProvider);
+    final profile = ref.read(userProfileProvider);
+    final targetIp = device is DeviceModel ? device.ip : (device is String ? device : '');
+    final deviceName = device is DeviceModel ? device.name : 'Target Device';
+
+    if (selectedPaths.isNotEmpty && targetIp.isNotEmpty) {
+      final transferId = const Uuid().v4();
+      final firstFile = File(selectedPaths.first);
+      final fileName = p.basename(selectedPaths.first);
+      final fileSize = await firstFile.exists() ? await firstFile.length() : 0;
+
+      final model = TransferModel(
+        id: transferId,
+        fileName: selectedPaths.length == 1 ? fileName : '$fileName and ${selectedPaths.length - 1} more',
+        fileSize: fileSize,
+        mimeType: 'application/octet-stream',
+        senderName: profile.name,
+        receiverName: deviceName,
+        status: TransferStatus.inProgress,
+        createdAt: DateTime.now(),
+        direction: TransferDirection.sending,
+        filePath: selectedPaths.first,
+      );
+
+      ref.read(activeTransfersProvider.notifier).add(model);
+
+      // Start background send
+      ref.read(transferServiceProvider).sendFiles(
+        filePaths: selectedPaths,
+        targetIp: targetIp,
+        senderName: profile.name,
+        onFileProgress: (fName, sent, total) {
+          ref.read(activeTransfersProvider.notifier).updateProgress(
+            transferId,
+            sent,
+            total,
+          );
+        },
+        onFileComplete: (fName) {
+          ref.read(activeTransfersProvider.notifier).complete(transferId, selectedPaths.first);
+        },
+        onFileError: (fName, err) {
+          ref.read(activeTransfersProvider.notifier).fail(transferId, err);
+        },
+        onAllComplete: () {
+          ref.read(activeTransfersProvider.notifier).complete(transferId, selectedPaths.first);
+        },
+      );
+
+      if (!mounted) return;
+      context.go('/home/transfer/$transferId');
+    } else {
+      if (!mounted) return;
+      context.go('/home/transfer/new', extra: device);
+    }
   }
 
   void _showHotspotDialog(BuildContext context) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppColors.bgModal,
+      backgroundColor: context.cardColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -394,7 +596,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
   void _showJoinDialog(BuildContext context) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppColors.bgModal,
+      backgroundColor: context.cardColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
@@ -406,7 +608,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
     final controller = TextEditingController();
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppColors.bgModal,
+      backgroundColor: context.cardColor,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -419,21 +621,45 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Enter Device IP',
+            Text(
+              'Enter Device IP / Connect',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
-                color: AppColors.textPrimary,
+                color: context.textPrimaryColor,
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+            // Quick preset shortcut buttons
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ActionChip(
+                  avatar: const Icon(Icons.phone_android_rounded, size: 16, color: AppColors.primary),
+                  label: const Text('Android Hotspot (192.168.43.1)', style: TextStyle(fontSize: 11)),
+                  onPressed: () {
+                    controller.text = '192.168.43.1';
+                  },
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.router_rounded, size: 16, color: AppColors.accent),
+                  label: const Text('Default Gateway', style: TextStyle(fontSize: 11)),
+                  onPressed: () async {
+                    final gw = await NetworkCheckService.getGatewayIp();
+                    if (gw != null) controller.text = gw;
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
             TextField(
               controller: controller,
-              style: const TextStyle(color: AppColors.textPrimary),
-              decoration: const InputDecoration(
+              style: TextStyle(color: context.textPrimaryColor),
+              decoration: InputDecoration(
                 hintText: '192.168.x.x',
-                prefixIcon: Icon(Icons.dns_outlined, color: AppColors.textMuted),
+                hintStyle: TextStyle(color: context.textMutedColor),
+                prefixIcon: Icon(Icons.dns_outlined, color: context.textMutedColor),
               ),
               keyboardType: TextInputType.number,
             ),
@@ -442,9 +668,18 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
               width: double.infinity,
               child: GestureDetector(
                 onTap: () {
+                  final ip = controller.text.trim();
                   Navigator.pop(ctx);
-                  if (controller.text.isNotEmpty) {
-                    context.go('/home/transfer/new');
+                  if (ip.isNotEmpty) {
+                    _connectToDevice(
+                      DeviceModel(
+                        id: ip,
+                        name: 'Device $ip',
+                        ip: ip,
+                        platform: 'Network',
+                        lastSeen: DateTime.now(),
+                      ),
+                    );
                   }
                 },
                 child: Container(
@@ -455,7 +690,7 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
                   ),
                   child: const Center(
                     child: Text(
-                      'Connect',
+                      'Connect & Send',
                       style: TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.w700,
@@ -473,13 +708,135 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
   }
 
   void _showQrScanner(BuildContext context) {
-    // Navigate to QR scanner screen or use mobile_scanner
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('QR Scanner opening...'),
-        backgroundColor: AppColors.bgCard,
-      ),
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      _showManualIPDialog(context);
+      return;
+    }
+
+    final controller = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
     );
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.black,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        bool handled = false;
+        return ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.75,
+            child: Stack(
+              children: [
+                MobileScanner(
+                  controller: controller,
+                  onDetect: (capture) {
+                    if (handled) return;
+                    for (final barcode in capture.barcodes) {
+                      final val = barcode.rawValue;
+                      if (val != null && val.startsWith('dropx://')) {
+                        handled = true;
+                        Navigator.pop(ctx);
+                        _handleScannedQr(val);
+                        break;
+                      }
+                    }
+                  },
+                ),
+                // Overlay viewfinder frame
+                Center(
+                  child: Container(
+                    width: 250,
+                    height: 250,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: AppColors.primary, width: 3),
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                  ),
+                ),
+                // Header & close
+                Positioned(
+                  top: 16,
+                  left: 16,
+                  right: 16,
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.6),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Text(
+                          'Scan Receiver QR Code',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      GestureDetector(
+                        onTap: () {
+                          controller.dispose();
+                          Navigator.pop(ctx);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.6),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _handleScannedQr(String qrData) {
+    try {
+      final uri = Uri.parse(qrData);
+      final ip = uri.host;
+      final name = Uri.decodeComponent(uri.queryParameters['name'] ?? 'DropX Receiver');
+      final id = uri.queryParameters['id'] ?? ip;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Connected to $name ($ip)'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+
+      _connectToDevice(
+        DeviceModel(
+          id: id,
+          name: name,
+          ip: ip,
+          platform: 'Receiver',
+          lastSeen: DateTime.now(),
+        ),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Invalid QR code: $e'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+    }
   }
 }
 
@@ -599,9 +956,9 @@ class _DeviceCardState extends State<_DeviceCard> {
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: AppColors.bgCard,
+            color: context.cardColor,
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.border),
+            border: Border.all(color: context.borderColor),
           ),
           child: Row(
             children: [
@@ -631,8 +988,8 @@ class _DeviceCardState extends State<_DeviceCard> {
                   children: [
                     Text(
                       name,
-                      style: const TextStyle(
-                        color: AppColors.textPrimary,
+                      style: TextStyle(
+                        color: context.textPrimaryColor,
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                       ),
@@ -720,58 +1077,40 @@ class _HotspotSheet extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Create Hotspot',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
-            ),
+          Row(
+            children: [
+              const Icon(Icons.wifi_tethering_rounded, color: AppColors.primary, size: 28),
+              const SizedBox(width: 12),
+              Text(
+                'Personal Hotspot',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: context.textPrimaryColor,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
-          const Text(
-            'Your device will create a WiFi hotspot that other devices can connect to for file sharing.',
-            style: TextStyle(color: AppColors.textSecondary, fontSize: 13, height: 1.5),
-          ),
-          const SizedBox(height: 24),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.bgCard,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Column(
-              children: [
-                _InfoRow(label: 'Network Name', value: 'DropX-Hotspot'),
-                const SizedBox(height: 12),
-                _InfoRow(label: 'Password', value: 'dropx2024'),
-                const SizedBox(height: 12),
-                _InfoRow(label: 'Frequency', value: '5GHz (auto)'),
-              ],
-            ),
+          const SizedBox(height: 10),
+          Text(
+            'Turn on Portable Hotspot in Android Settings so nearby devices can join and share files with you offline at maximum speed.',
+            style: TextStyle(color: context.textSecondaryColor, fontSize: 13, height: 1.4),
           ),
           const SizedBox(height: 24),
           SizedBox(
             width: double.infinity,
-            child: GestureDetector(
-              onTap: () => Navigator.pop(context),
-              child: Container(
+            child: ElevatedButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                NetworkCheckService.openNetworkSettings(hotspot: true);
+              },
+              icon: const Icon(Icons.settings_rounded, size: 18),
+              label: const Text('Open Hotspot Settings'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 14),
-                decoration: BoxDecoration(
-                  gradient: AppColors.primaryGradient,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Center(
-                  child: Text(
-                    'Enable Hotspot',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 15,
-                    ),
-                  ),
-                ),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               ),
             ),
           ),
@@ -781,24 +1120,32 @@ class _HotspotSheet extends StatelessWidget {
   }
 }
 
-class _InfoRow extends StatelessWidget {
-  final String label;
-  final String value;
-  const _InfoRow({required this.label, required this.value});
-  
+class _JoinHotspotSheet extends StatefulWidget {
   @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label, style: const TextStyle(color: AppColors.textMuted, fontSize: 13)),
-        Text(value, style: const TextStyle(color: AppColors.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
-      ],
-    );
-  }
+  State<_JoinHotspotSheet> createState() => _JoinHotspotSheetState();
 }
 
-class _JoinHotspotSheet extends StatelessWidget {
+class _JoinHotspotSheetState extends State<_JoinHotspotSheet> {
+  List<Map<String, dynamic>> _networks = [];
+  bool _scanning = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _scan();
+  }
+
+  Future<void> _scan() async {
+    setState(() => _scanning = true);
+    final results = await NetworkCheckService.scanNearbyWifi();
+    if (mounted) {
+      setState(() {
+        _networks = results;
+        _scanning = false;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -807,56 +1154,120 @@ class _JoinHotspotSheet extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Join Hotspot',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Connect to the hotspot created by the other device, then return here to share files.',
-            style: TextStyle(color: AppColors.textSecondary, fontSize: 13, height: 1.5),
-          ),
-          const SizedBox(height: 24),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.bgCard,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Column(
-              children: [
-                _InfoRow(label: 'Look for', value: 'DropX-Hotspot'),
-                const SizedBox(height: 12),
-                _InfoRow(label: 'Password', value: 'dropx2024'),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            child: GestureDetector(
-              onTap: () => Navigator.pop(context),
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                decoration: BoxDecoration(
-                  gradient: AppColors.receiveGradient,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Center(
-                  child: Text(
-                    'Open WiFi Settings',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 15,
-                    ),
+          Row(
+            children: [
+              const Icon(Icons.wifi_find_rounded, color: AppColors.accent, size: 28),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Nearby Hotspots & Wi-Fi',
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    color: context.textPrimaryColor,
                   ),
                 ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.refresh_rounded, size: 20),
+                onPressed: _scan,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Select the receiver\'s hotspot to connect for offline sharing:',
+            style: TextStyle(color: context.textSecondaryColor, fontSize: 13),
+          ),
+          const SizedBox(height: 16),
+          if (_scanning)
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(20),
+                child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.accent),
+              ),
+            )
+          else if (_networks.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: context.cardColor,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: context.borderColor),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.info_outline, size: 20, color: Colors.grey),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'No hotspots detected yet. Ensure the other phone has Hotspot turned ON.',
+                      style: TextStyle(color: context.textMutedColor, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: _networks.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 6),
+                itemBuilder: (ctx, i) {
+                  final net = _networks[i];
+                  final ssid = net['ssid'] as String? ?? 'Unknown';
+                  final level = net['level'] as int? ?? -70;
+                  final isDropX = ssid.toLowerCase().contains('dropx');
+                  return ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                    tileColor: isDropX ? AppColors.primary.withOpacity(0.12) : context.cardColor,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(
+                        color: isDropX ? AppColors.primary : context.borderColor,
+                      ),
+                    ),
+                    leading: Icon(
+                      Icons.wifi_rounded,
+                      color: isDropX ? AppColors.primary : context.textPrimaryColor,
+                      size: 20,
+                    ),
+                    title: Text(
+                      ssid,
+                      style: TextStyle(
+                        fontWeight: isDropX ? FontWeight.w700 : FontWeight.w600,
+                        fontSize: 13,
+                        color: isDropX ? AppColors.primary : context.textPrimaryColor,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Signal: ${level > -60 ? "Strong" : "Good"}',
+                      style: TextStyle(color: context.textMutedColor, fontSize: 11),
+                    ),
+                    trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14),
+                    onTap: () {
+                      Navigator.pop(context);
+                      NetworkCheckService.openNetworkSettings(hotspot: false);
+                    },
+                  );
+                },
+              ),
+            ),
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                NetworkCheckService.openNetworkSettings(hotspot: false);
+              },
+              icon: const Icon(Icons.settings_rounded, size: 18),
+              label: const Text('Open Wi-Fi Settings'),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               ),
             ),
           ),

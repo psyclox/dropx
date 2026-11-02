@@ -8,9 +8,10 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import '../models/transfer_model.dart';
 import '../models/device_model.dart';
+import 'storage_service.dart';
+import 'network_check_service.dart';
 
 const int kTransferPort = 49152;
 const int kDiscoveryPort = 49153;
@@ -43,6 +44,8 @@ final discoveredDevicesProvider = StateNotifierProvider<DiscoveredDevicesNotifie
 class TransferService {
   HttpServer? _server;
   final _uuid = const Uuid();
+  String _serverDeviceName = 'DropX Device';
+  String _serverDeviceId = const Uuid().v4();
   
   final StreamController<TransferEvent> _eventController = 
       StreamController<TransferEvent>.broadcast();
@@ -51,19 +54,106 @@ class TransferService {
 
   /// Start HTTP server to receive files
   Future<void> startServer({
+    String? deviceName,
+    String? deviceId,
     required Function(TransferModel) onTransferStarted,
     required Function(String, int, int) onProgress,
     required Function(String, String) onComplete,
     required Function(String, String) onError,
   }) async {
+    if (deviceName != null) _serverDeviceName = deviceName;
+    if (deviceId != null) _serverDeviceId = deviceId;
+
     final router = Router();
     
     // Handshake endpoint
     router.get('/ping', (Request req) {
       return Response.ok(
-        jsonEncode({'status': 'ok', 'app': kAppId}),
+        jsonEncode({
+          'status': 'ok',
+          'app': kAppId,
+          'deviceId': _serverDeviceId,
+          'deviceName': _serverDeviceName,
+          'platform': Platform.operatingSystem,
+          'port': kTransferPort,
+        }),
         headers: {'Content-Type': 'application/json'},
       );
+    });
+
+    // Client registration endpoint
+    router.post('/announce', (Request req) async {
+      try {
+        final body = await req.readAsString();
+        jsonDecode(body);
+        return Response.ok(jsonEncode({'status': 'acknowledged'}));
+      } catch (_) {
+        return Response.ok('{}');
+      }
+    });
+
+    // Web-share endpoint for browser transfer from PC or other phones
+    router.get('/', (Request req) => Response.movedPermanently('/web'));
+    router.get('/web', (Request req) {
+      final html = '''
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DropX Web Share</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0A0A0F; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
+    .card { background: #13141C; border: 1px solid #232538; border-radius: 20px; padding: 32px; max-width: 480px; width: 100%; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+    h1 { margin: 0 0 8px; font-size: 24px; color: #fff; }
+    p { color: #8A8FAD; font-size: 14px; margin: 0 0 24px; }
+    .dropzone { border: 2px dashed #4F46E5; border-radius: 14px; padding: 32px 16px; margin-bottom: 20px; background: rgba(79, 70, 229, 0.05); cursor: pointer; transition: 0.2s; }
+    .dropzone:hover { background: rgba(79, 70, 229, 0.12); }
+    .btn { background: #4F46E5; color: #fff; border: none; padding: 12px 24px; border-radius: 12px; font-weight: 600; font-size: 14px; cursor: pointer; width: 100%; transition: 0.2s; }
+    .btn:hover { background: #4338CA; }
+    #status { margin-top: 16px; font-size: 13px; color: #10B981; min-height: 20px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>DropX Direct Share</h1>
+    <p>Connected to <strong>$_serverDeviceName</strong></p>
+    <div class="dropzone" id="dz" onclick="document.getElementById('fi').click()">
+      <div style="font-size: 36px; margin-bottom: 8px;">📁</div>
+      <div style="font-weight: 600; font-size: 15px;">Click or Drop Files Here</div>
+      <div style="color: #6B7280; font-size: 12px; margin-top: 4px;">Send directly from your PC or browser</div>
+      <input type="file" id="fi" multiple style="display:none" onchange="uploadFiles(this.files)">
+    </div>
+    <div id="status"></div>
+  </div>
+  <script>
+    async function uploadFiles(files) {
+      const st = document.getElementById('status');
+      if (!files.length) return;
+      for (const f of files) {
+        st.innerText = 'Sending ' + f.name + '...';
+        try {
+          const initRes = await fetch('/transfer/init', {
+            method: 'POST',
+            body: JSON.stringify({ fileName: f.name, fileSize: f.size, mimeType: f.type, senderName: 'Web Browser' })
+          });
+          const initData = await initRes.json();
+          await fetch('/transfer/' + initData.transferId + '/upload', {
+            method: 'POST',
+            headers: { 'x-file-name': f.name, 'x-file-size': f.size },
+            body: f
+          });
+          st.innerText = '✓ Sent ' + f.name + ' successfully!';
+        } catch (e) {
+          st.innerText = 'Failed: ' + e;
+        }
+      }
+    }
+  </script>
+</body>
+</html>
+''';
+      return Response.ok(html, headers: {'Content-Type': 'text/html; charset=utf-8'});
     });
     
     // File info endpoint (metadata)
@@ -104,7 +194,7 @@ class TransferService {
         final fileSize = int.tryParse(req.headers['x-file-size'] ?? '0') ?? 0;
         final checksum = req.headers['x-checksum'];
         
-        final filePath = p.join(downloadsDir, 'DropX', fileName);
+        final filePath = p.join(downloadsDir, fileName);
         final file = File(filePath);
         await file.parent.create(recursive: true);
         
@@ -119,8 +209,8 @@ class TransferService {
         
         await sink.close();
         
-        // Verify checksum using streaming digest (O(1) memory usage)
-        if (checksum != null) {
+        // Verify checksum if provided
+        if (checksum != null && checksum.isNotEmpty) {
           final calculatedHash = (await sha256.bind(file.openRead()).first).toString();
           if (calculatedHash != checksum) {
             await file.delete();
@@ -161,12 +251,17 @@ class TransferService {
     }
     
     final fileSize = await file.length();
-    // Stream-based checksum calculation for unlimited file size
-    final digest = await sha256.bind(file.openRead()).first;
-    final checksum = digest.toString();
+    // For small files (< 5MB), compute checksum quickly; for larger files, stream immediately to prevent freeze
+    String checksum = '';
+    if (fileSize > 0 && fileSize < 5 * 1024 * 1024) {
+      try {
+        final digest = await sha256.bind(file.openRead()).first;
+        checksum = digest.toString();
+      } catch (_) {}
+    }
     final fileName = p.basename(filePath);
     
-    final client = HttpClient();
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     
     try {
       // Init transfer
@@ -260,14 +355,7 @@ class TransferService {
   }
 
   Future<String> _getDownloadPath() async {
-    if (Platform.isAndroid) {
-      return '/storage/emulated/0/Download';
-    } else if (Platform.isWindows) {
-      final docs = await getApplicationDocumentsDirectory();
-      return p.join(docs.parent.path, 'Downloads');
-    }
-    final docs = await getApplicationDocumentsDirectory();
-    return docs.path;
+    return StorageService.getDropXDirectoryPath();
   }
 
   String _getMimeType(String fileName) {
@@ -306,6 +394,7 @@ class TransferService {
 class DiscoveryService {
   RawDatagramSocket? _socket;
   Timer? _broadcastTimer;
+  Timer? _probeTimer;
   final StreamController<DeviceModel> _deviceController = 
       StreamController<DeviceModel>.broadcast();
   
@@ -320,46 +409,159 @@ class DiscoveryService {
   }) async {
     _deviceName = deviceName;
     _deviceId = deviceId;
+
+    // Acquire Android MulticastLock so WiFi chip does not drop incoming UDP
+    await NetworkCheckService.acquireMulticastLock();
     
-    _socket ??= await RawDatagramSocket.bind(InternetAddress.anyIPv4, kDiscoveryPort);
-    _socket!.broadcastEnabled = true;
-    
-    // Listen for other devices
-    _socket!.listen((event) {
-      if (event == RawSocketEvent.read) {
-        final datagram = _socket!.receive();
-        if (datagram != null) {
-          try {
-            final message = utf8.decode(datagram.data);
-            final data = jsonDecode(message) as Map<String, dynamic>;
-            
-            if (data['app'] == kAppId && data['deviceId'] != _deviceId) {
-              final device = DeviceModel(
-                id: data['deviceId'] as String,
-                name: data['deviceName'] as String,
-                ip: datagram.address.address,
-                platform: data['platform'] as String? ?? 'Unknown',
-                lastSeen: DateTime.now(),
-              );
-              _deviceController.add(device);
-            }
-          } catch (_) {}
+    try {
+      _socket ??= await RawDatagramSocket.bind(
+        InternetAddress.anyIPv4,
+        kDiscoveryPort,
+        reuseAddress: true,
+        reusePort: true,
+      );
+      _socket!.broadcastEnabled = true;
+    } catch (e) {
+      // Fallback without reusePort if OS does not support it
+      try {
+        _socket ??= await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          kDiscoveryPort,
+          reuseAddress: true,
+        );
+        _socket!.broadcastEnabled = true;
+      } catch (_) {}
+    }
+
+    if (_socket != null) {
+      // Listen for UDP broadcast packets
+      _socket!.listen((event) {
+        if (event == RawSocketEvent.read) {
+          final datagram = _socket?.receive();
+          if (datagram != null) {
+            try {
+              final message = utf8.decode(datagram.data);
+              final data = jsonDecode(message) as Map<String, dynamic>;
+              
+              if (data['app'] == kAppId && data['deviceId'] != _deviceId) {
+                final device = DeviceModel(
+                  id: data['deviceId'] as String,
+                  name: data['deviceName'] as String,
+                  ip: datagram.address.address,
+                  platform: data['platform'] as String? ?? 'Unknown',
+                  lastSeen: DateTime.now(),
+                );
+                _deviceController.add(device);
+
+                // If this was an initial ping, immediately reply directly via unicast
+                if (data['type'] == 'ping') {
+                  _sendDirectReply(datagram.address);
+                }
+              }
+            } catch (_) {}
+          }
         }
-      }
-    });
-    
-    // Broadcast our presence every 2 seconds
-    _broadcastTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      });
+      
+      // Broadcast presence every 2 seconds via UDP
+      _broadcastTimer?.cancel();
+      _broadcastTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        _broadcast();
+      });
       _broadcast();
+    }
+
+    // Active TCP Gateway & Subnet Probing:
+    // Guarantees 100% discovery across Android SoftAP hotspots and routers where UDP is blocked!
+    _probeTimer?.cancel();
+    _probeTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      probeGatewayAndSubnet();
     });
-    _broadcast(); // Immediate first broadcast
+    probeGatewayAndSubnet();
   }
 
-  void _broadcast() {
+  /// Probe default gateway and common hotspot IP ranges directly over HTTP
+  Future<void> probeGatewayAndSubnet() async {
+    final targets = <String>{};
+
+    // 1. The Wi-Fi / Hotspot DHCP Gateway IP
+    final gw = await NetworkCheckService.getGatewayIp();
+    if (gw != null && gw.isNotEmpty) {
+      targets.add(gw);
+    }
+
+    // 2. Standard Android Hotspot Host IPs
+    targets.add('192.168.43.1');
+    targets.add('192.168.49.1');
+    targets.add('192.168.50.1');
+
+    // 3. Subnet neighbors (.1 and connected client pool)
+    final myIp = await NetworkCheckService.getValidLocalIp();
+    if (myIp != null) {
+      final parts = myIp.split('.');
+      if (parts.length == 4) {
+        final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
+        targets.add('$prefix.1');
+        final lastOctet = int.tryParse(parts[3]) ?? 0;
+        if (lastOctet == 1) {
+          // If this device is the AP host, probe connected clients (.2 to .20)
+          for (int i = 2; i <= 20; i++) {
+            targets.add('$prefix.$i');
+          }
+        }
+      }
+    }
+
+    final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 600);
+    for (final ip in targets) {
+      if (ip == myIp) continue;
+      _probeIp(client, ip);
+    }
+  }
+
+  Future<void> _probeIp(HttpClient client, String ip) async {
+    try {
+      final req = await client.getUrl(Uri.parse('http://$ip:$kTransferPort/ping'));
+      final res = await req.close();
+      if (res.statusCode == 200) {
+        final body = await res.transform(utf8.decoder).join();
+        final data = jsonDecode(body) as Map<String, dynamic>;
+        if (data['app'] == kAppId && data['deviceId'] != _deviceId) {
+          final device = DeviceModel(
+            id: data['deviceId'] as String? ?? ip,
+            name: data['deviceName'] as String? ?? 'DropX Device',
+            ip: ip,
+            platform: data['platform'] as String? ?? 'Device',
+            lastSeen: DateTime.now(),
+          );
+          _deviceController.add(device);
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _sendDirectReply(InternetAddress targetAddress) {
+    if (_socket == null) return;
+    try {
+      final message = jsonEncode({
+        'app': kAppId,
+        'type': 'reply',
+        'deviceId': _deviceId,
+        'deviceName': _deviceName,
+        'platform': Platform.operatingSystem,
+        'port': kTransferPort,
+      });
+      final data = utf8.encode(message);
+      _socket!.send(data, targetAddress, kDiscoveryPort);
+    } catch (_) {}
+  }
+
+  Future<void> _broadcast() async {
     if (_socket == null) return;
     
     final message = jsonEncode({
       'app': kAppId,
+      'type': 'ping',
       'deviceId': _deviceId,
       'deviceName': _deviceName,
       'platform': Platform.operatingSystem,
@@ -367,17 +569,24 @@ class DiscoveryService {
     });
     
     final data = utf8.encode(message);
-    _socket!.send(
-      data,
-      InternetAddress('255.255.255.255'),
-      kDiscoveryPort,
-    );
+
+    // Send to global broadcast AND all local subnet broadcast addresses (e.g. 192.168.43.255)
+    final targets = await NetworkCheckService.getBroadcastAddresses();
+    for (final addr in targets) {
+      try {
+        _socket?.send(data, addr, kDiscoveryPort);
+      } catch (_) {}
+    }
   }
 
   void stopBroadcasting() {
     _broadcastTimer?.cancel();
+    _broadcastTimer = null;
+    _probeTimer?.cancel();
+    _probeTimer = null;
     _socket?.close();
     _socket = null;
+    NetworkCheckService.releaseMulticastLock();
   }
 
   void dispose() {

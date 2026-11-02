@@ -17,7 +17,7 @@ class SettingsScreen extends ConsumerWidget {
     final settings = ref.watch(appSettingsProvider);
 
     return Scaffold(
-      backgroundColor: AppColors.bgBase,
+      backgroundColor: context.baseColor,
       body: SafeArea(
         child: Column(
           children: [
@@ -31,6 +31,53 @@ class SettingsScreen extends ConsumerWidget {
                   children: [
                     const SizedBox(height: 20),
                     _buildSection(
+                      context,
+                      title: 'Appearance',
+                      children: [
+                        _SettingsTile(
+                          icon: AppIcons.settings,
+                          iconColor: AppColors.primary,
+                          title: 'Theme Mode',
+                          subtitle: settings.themeMode == ThemeMode.light
+                              ? 'Light Theme'
+                              : settings.themeMode == ThemeMode.dark
+                                  ? 'Dark Theme'
+                                  : 'System Default',
+                          trailing: DropdownButton<ThemeMode>(
+                            value: settings.themeMode,
+                            underline: const SizedBox(),
+                            dropdownColor: context.cardColor,
+                            style: TextStyle(
+                              color: context.textPrimaryColor,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                            ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: ThemeMode.dark,
+                                child: Text('Dark'),
+                              ),
+                              DropdownMenuItem(
+                                value: ThemeMode.light,
+                                child: Text('Light'),
+                              ),
+                              DropdownMenuItem(
+                                value: ThemeMode.system,
+                                child: Text('System'),
+                              ),
+                            ],
+                            onChanged: (mode) {
+                              if (mode != null) {
+                                ref.read(appSettingsProvider.notifier).setThemeMode(mode);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                    _buildSection(
+                      context,
                       title: 'Transfers',
                       children: [
                         _SettingsTile(
@@ -40,6 +87,7 @@ class SettingsScreen extends ConsumerWidget {
                           subtitle: 'Automatically accept incoming transfers',
                           trailing: Switch(
                             value: settings.autoAccept,
+                            activeColor: AppColors.primary,
                             onChanged: (_) => ref.read(appSettingsProvider.notifier).toggle('autoAccept'),
                           ),
                         ),
@@ -50,6 +98,7 @@ class SettingsScreen extends ConsumerWidget {
                           subtitle: 'Display real-time transfer speed',
                           trailing: Switch(
                             value: settings.showTransferSpeed,
+                            activeColor: AppColors.primary,
                             onChanged: (_) => ref.read(appSettingsProvider.notifier).toggle('showSpeed'),
                           ),
                         ),
@@ -60,6 +109,7 @@ class SettingsScreen extends ConsumerWidget {
                           subtitle: 'Only transfer over WiFi hotspot',
                           trailing: Switch(
                             value: settings.wifiOnlyMode,
+                            activeColor: AppColors.primary,
                             onChanged: (_) => ref.read(appSettingsProvider.notifier).toggle('wifiOnly'),
                           ),
                         ),
@@ -67,6 +117,7 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 20),
                     _buildSection(
+                      context,
                       title: 'Storage',
                       children: [
                         _SettingsTile(
@@ -74,92 +125,45 @@ class SettingsScreen extends ConsumerWidget {
                           iconColor: AppColors.fileDocument,
                           title: 'Save Location',
                           subtitle: settings.receiveSavePath.isEmpty
-                              ? 'DropX folder (default)'
+                              ? 'Downloads/DropX (default)'
                               : settings.receiveSavePath,
                           onTap: () => _pickSavePath(context, ref),
-                          trailing: SvgIconWidget(
-                            svgPath: AppIcons.chevronRight,
-                            size: 18,
-                            color: AppColors.textMuted,
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                            color: context.textMutedColor,
                           ),
                         ),
                         _SettingsTile(
                           icon: AppIcons.storage,
                           iconColor: AppColors.secondary,
                           title: 'Storage Usage',
-                          subtitle: 'View and manage DropX files',
+                          subtitle: 'Incoming files saved to DropX folder',
                           onTap: () {},
-                          trailing: SvgIconWidget(
-                            svgPath: AppIcons.chevronRight,
-                            size: 18,
-                            color: AppColors.textMuted,
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                            color: context.textMutedColor,
                           ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 20),
                     _buildSection(
-                      title: 'Notifications & Sound',
-                      children: [
-                        _SettingsTile(
-                          icon: AppIcons.notification,
-                          iconColor: AppColors.warning,
-                          title: 'Notifications',
-                          subtitle: 'Show transfer notifications',
-                          trailing: Switch(
-                            value: settings.showNotifications,
-                            onChanged: (_) => ref.read(appSettingsProvider.notifier).toggle('notifications'),
-                          ),
-                        ),
-                        _SettingsTile(
-                          icon: AppIcons.audio,
-                          iconColor: AppColors.accent,
-                          title: 'Sound Effects',
-                          subtitle: 'Play sounds on transfer events',
-                          trailing: Switch(
-                            value: settings.soundEnabled,
-                            onChanged: (_) => ref.read(appSettingsProvider.notifier).toggle('sound'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 20),
-                    _buildSection(
-                      title: 'Display',
-                      children: [
-                        _SettingsTile(
-                          icon: AppIcons.theme,
-                          iconColor: AppColors.primary,
-                          title: 'Keep Screen On',
-                          subtitle: 'Prevent screen sleep during transfers',
-                          trailing: Switch(
-                            value: settings.keepScreenOn,
-                            onChanged: (_) => ref.read(appSettingsProvider.notifier).toggle('keepScreen'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 20),
-                    _buildSection(
-                      title: 'About',
+                      context,
+                      title: 'About DropX',
                       children: [
                         _SettingsTile(
                           icon: AppIcons.info,
-                          iconColor: AppColors.primary,
-                          title: 'DropX',
-                          subtitle: 'Version 1.0.0 • Tap for details',
+                          iconColor: AppColors.primaryLight,
+                          title: 'About',
+                          subtitle: 'Version 1.0.0 • Offline P2P Engine',
                           onTap: () => _showAboutDialog(context),
-                          trailing: SvgIconWidget(
-                            svgPath: AppIcons.chevronRight,
-                            size: 18,
-                            color: AppColors.textMuted,
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                            color: context.textMutedColor,
                           ),
-                        ),
-                        _SettingsTile(
-                          icon: AppIcons.security,
-                          iconColor: AppColors.success,
-                          title: 'Privacy & Security',
-                          subtitle: 'No data collected, fully offline P2P transfer',
                         ),
                       ],
                     ),
@@ -184,22 +188,26 @@ class SettingsScreen extends ConsumerWidget {
               width: 38,
               height: 38,
               decoration: BoxDecoration(
-                color: AppColors.bgCard,
+                color: context.cardColor,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.border),
+                border: Border.all(color: context.borderColor),
               ),
               child: Center(
-                child: SvgIconWidget(svgPath: AppIcons.back, size: 18, color: AppColors.textSecondary),
+                child: SvgIconWidget(
+                  svgPath: AppIcons.back,
+                  size: 18,
+                  color: context.textSecondaryColor,
+                ),
               ),
             ),
           ),
           const SizedBox(width: 14),
-          const Text(
+          Text(
             'Settings',
             style: TextStyle(
               fontSize: 20,
               fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
+              color: context.textPrimaryColor,
               letterSpacing: -0.3,
             ),
           ),
@@ -208,7 +216,7 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  Widget _buildSection({required String title, required List<Widget> children}) {
+  Widget _buildSection(BuildContext context, {required String title, required List<Widget> children}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -216,8 +224,8 @@ class SettingsScreen extends ConsumerWidget {
           padding: const EdgeInsets.only(left: 4, bottom: 10),
           child: Text(
             title.toUpperCase(),
-            style: const TextStyle(
-              color: AppColors.textMuted,
+            style: TextStyle(
+              color: context.textMutedColor,
               fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.5,
@@ -226,9 +234,9 @@ class SettingsScreen extends ConsumerWidget {
         ),
         Container(
           decoration: BoxDecoration(
-            color: AppColors.bgCard,
+            color: context.cardColor,
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.border),
+            border: Border.all(color: context.borderColor),
           ),
           child: Column(
             children: children.asMap().entries.map((entry) {
@@ -237,11 +245,11 @@ class SettingsScreen extends ConsumerWidget {
                 children: [
                   entry.value,
                   if (!isLast)
-                    const Divider(
+                    Divider(
                       height: 1,
                       indent: 56,
                       endIndent: 16,
-                      color: AppColors.border,
+                      color: context.borderColor,
                     ),
                 ],
               );
@@ -266,12 +274,12 @@ class SettingsScreen extends ConsumerWidget {
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (context) => Container(
+      builder: (ctx) => Container(
         padding: const EdgeInsets.all(24),
-        decoration: const BoxDecoration(
-          color: AppColors.bgSurface,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border(top: BorderSide(color: AppColors.border, width: 1)),
+        decoration: BoxDecoration(
+          color: ctx.cardColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          border: Border(top: BorderSide(color: ctx.borderColor, width: 1)),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -280,85 +288,41 @@ class SettingsScreen extends ConsumerWidget {
               width: 40,
               height: 4,
               decoration: BoxDecoration(
-                color: AppColors.border,
+                color: ctx.borderColor,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
             const SizedBox(height: 24),
-            const DropXBanner(
-              height: 120,
+            const DropXLogo(
+              size: 56,
               borderRadius: 16,
-              fit: BoxFit.cover,
+              showGlow: true,
             ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                const DropXLogo(
-                  size: 56,
-                  borderRadius: 16,
-                  showGlow: true,
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'DropX',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.textPrimary,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Ultra-fast Offline P2P Sharing',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AppColors.primaryLight,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      const Text(
-                        'v1.0.0 • Android & Windows Client',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AppColors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: AppColors.bgCard,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.border),
+            const SizedBox(height: 16),
+            Text(
+              'DropX',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: ctx.textPrimaryColor,
+                letterSpacing: -0.5,
               ),
-              child: const Column(
-                children: [
-                  _FeatureBullet(
-                    title: '100% Offline',
-                    subtitle: 'Direct peer-to-peer Wi-Fi hotspot & local discovery with no internet needed.',
-                  ),
-                  SizedBox(height: 10),
-                  _FeatureBullet(
-                    title: 'Unlimited Size & Any File',
-                    subtitle: 'Full streaming engine for GBs and TBs limited only by device storage.',
-                  ),
-                  SizedBox(height: 10),
-                  _FeatureBullet(
-                    title: 'Zero Ads & Zero Purchases',
-                    subtitle: 'Pure clean utility built for speed and complete privacy.',
-                  ),
-                ],
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              'Ultra-fast Offline P2P Sharing',
+              style: TextStyle(
+                fontSize: 13,
+                color: AppColors.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              'v1.0.0 • Android & Windows Client',
+              style: TextStyle(
+                fontSize: 11,
+                color: ctx.textMutedColor,
               ),
             ),
             const SizedBox(height: 24),
@@ -373,7 +337,7 @@ class SettingsScreen extends ConsumerWidget {
                     borderRadius: BorderRadius.circular(14),
                   ),
                 ),
-                onPressed: () => Navigator.pop(context),
+                onPressed: () => Navigator.pop(ctx),
                 child: const Text(
                   'Close',
                   style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
@@ -384,56 +348,6 @@ class SettingsScreen extends ConsumerWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _FeatureBullet extends StatelessWidget {
-  final String title;
-  final String subtitle;
-
-  const _FeatureBullet({required this.title, required this.subtitle});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          margin: const EdgeInsets.only(top: 3),
-          width: 6,
-          height: 6,
-          decoration: const BoxDecoration(
-            shape: BoxShape.circle,
-            color: AppColors.accent,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: AppColors.textMuted,
-                  height: 1.3,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }
@@ -473,7 +387,7 @@ class _SettingsTileState extends State<_SettingsTile> {
       onTapCancel: () => setState(() => _pressed = false),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 100),
-        color: _pressed ? AppColors.bgCardHover : Colors.transparent,
+        color: _pressed ? context.borderColor.withOpacity(0.3) : Colors.transparent,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         child: Row(
           children: [
@@ -481,7 +395,7 @@ class _SettingsTileState extends State<_SettingsTile> {
               width: 36,
               height: 36,
               decoration: BoxDecoration(
-                color: widget.iconColor.withOpacity(0.1),
+                color: widget.iconColor.withOpacity(0.12),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Center(
@@ -495,17 +409,17 @@ class _SettingsTileState extends State<_SettingsTile> {
                 children: [
                   Text(
                     widget.title,
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
+                    style: TextStyle(
+                      color: context.textPrimaryColor,
                       fontSize: 14,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     widget.subtitle,
-                    style: const TextStyle(
-                      color: AppColors.textMuted,
+                    style: TextStyle(
+                      color: context.textMutedColor,
                       fontSize: 11,
                     ),
                     maxLines: 1,

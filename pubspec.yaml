@@ -68,9 +68,8 @@ dependencies:
   device_info_plus: ^11.1.0
   connectivity_plus: ^6.1.0
   wakelock_plus: ^1.2.8
+  desktop_drop: ^0.8.4
   
-  # Platform specifics
-  hotspot_manager: ^0.0.5
 
 dev_dependencies:
   flutter_test:

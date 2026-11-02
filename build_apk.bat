@@ -3,7 +3,7 @@ echo ========================================================
 echo   DropX - Android APK Build (.apk)
 echo ========================================================
 echo.
-powershell -ExecutionPolicy Bypass -File .\flutter.ps1 build apk --debug
+powershell -ExecutionPolicy Bypass -File .\flutter.ps1 build apk --debug --android-skip-build-dependency-validation
 echo.
 if exist "build\app\outputs\flutter-apk\app-debug.apk" (
     echo [SUCCESS] Android APK built at:

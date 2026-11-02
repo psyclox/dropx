@@ -94,6 +94,8 @@ class AppIcons {
   <path d="M20.49 3.51C22.66 5.68 24 8.69 24 12C24 15.31 22.66 18.32 20.49 20.49" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
 </svg>''';
 
+  static const String radar = hotspot;
+
   static const String qrCode = '''<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
   <rect x="3" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
   <rect x="14" y="3" width="7" height="7" rx="1" stroke="currentColor" stroke-width="2"/>
