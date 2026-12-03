@@ -241,7 +241,9 @@ class TransferHistoryNotifier extends StateNotifier<List<Map<String, dynamic>>> 
   }
   
   Future<void> addEntry(Map<String, dynamic> entry) async {
-    final newHistory = [entry, ...state];
+    final id = entry['id'];
+    final filtered = id != null ? state.where((e) => e['id'] != id).toList() : state;
+    final newHistory = [entry, ...filtered];
     // Keep only last 500 entries
     final trimmed = newHistory.take(500).toList();
     state = trimmed;
@@ -258,7 +260,11 @@ class TransferHistoryNotifier extends StateNotifier<List<Map<String, dynamic>>> 
   }
   
   Future<void> removeEntry(String id) async {
-    state = state.where((e) => e['id'] != id).toList();
+    final updated = state.where((e) => e['id'] != id).toList();
+    state = updated;
+    final prefs = await SharedPreferences.getInstance();
+    final serialized = updated.map((e) => jsonEncode(e)).toList();
+    await prefs.setStringList('transfer_history', serialized);
   }
 }
 

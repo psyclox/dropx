@@ -1986,15 +1986,16 @@ class _SendScreenState extends ConsumerState<SendScreen>
     if (_viewMode == 1) return _buildFileList(context);
 
     final sortedFiles = _getSortedPool(_selectedFiles);
+    final isDesktop = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
     return GridView.builder(
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
-        childAspectRatio: 1.0,
+      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: isDesktop ? 170 : 140,
+        crossAxisSpacing: 10,
+        mainAxisSpacing: 10,
+        childAspectRatio: 0.95,
       ),
       itemCount: sortedFiles.length,
       itemBuilder: (context, index) {
@@ -2215,10 +2216,26 @@ class _SendScreenState extends ConsumerState<SendScreen>
                         final firstFile = File(finalPaths.first);
                         final fileSize = await firstFile.exists() ? await firstFile.length() : 0;
 
+                        final List<TransferQueueItem> queueItems = [];
+                        int totalBatchBytes = 0;
+                        for (int i = 0; i < finalPaths.length; i++) {
+                          final fp = finalPaths[i];
+                          final f = File(fp);
+                          final sz = await f.exists() ? await f.length() : 0;
+                          totalBatchBytes += sz;
+                          queueItems.add(TransferQueueItem(
+                            index: i,
+                            fileName: p.basename(fp),
+                            fileSize: sz,
+                            filePath: fp,
+                            status: i == 0 ? TransferStatus.inProgress : TransferStatus.pending,
+                          ));
+                        }
+
                         final model = TransferModel(
                           id: transferId,
-                          fileName: finalPaths.length == 1 ? fileName : '$fileName and ${finalPaths.length - 1} more',
-                          fileSize: fileSize,
+                          fileName: fileName,
+                          fileSize: totalBatchBytes > 0 ? totalBatchBytes : fileSize,
                           mimeType: 'application/octet-stream',
                           senderName: profile.name,
                           receiverName: activeTargetName,
@@ -2226,29 +2243,75 @@ class _SendScreenState extends ConsumerState<SendScreen>
                           createdAt: DateTime.now(),
                           direction: TransferDirection.sending,
                           filePath: finalPaths.first,
+                          batchId: transferId,
+                          batchItems: queueItems,
                         );
 
-                        ref.read(activeTransfersProvider.notifier).add(model);
+                        final transfersNotifier = ref.read(activeTransfersProvider.notifier);
+                        final historyNotifier = ref.read(transferHistoryProvider.notifier);
+                        transfersNotifier.add(model);
+
+                        final Map<String, String> pathByName = {
+                          for (final fp in finalPaths) p.basename(fp): fp,
+                        };
+                        final Map<String, int> sizeByName = {
+                          for (final item in queueItems) item.fileName: item.fileSize,
+                        };
 
                         bool transferFailed = false;
                         ref.read(transferServiceProvider).sendFiles(
                           filePaths: finalPaths,
                           targetIp: activeTargetIp,
                           senderName: profile.name,
+                          batchId: transferId,
+                          onCurrentFileChanged: (idx, fName, totalBytes) {
+                            transfersNotifier.updateCurrentFile(transferId, idx, fName, totalBytes);
+                          },
+                          onBatchItemStatus: (idx, status) {
+                            transfersNotifier.updateBatchItemStatus(transferId, idx, status);
+                          },
+                          onBatchCancelled: () {
+                            transfersNotifier.cancel(transferId);
+                          },
                           onFileProgress: (fName, sent, total) {
-                            ref.read(activeTransfersProvider.notifier).updateProgress(transferId, sent, total);
+                            transfersNotifier.updateProgress(transferId, sent, total);
                           },
                           onFileVerifying: (fName) {
-                            ref.read(activeTransfersProvider.notifier).setVerifying(transferId);
+                            transfersNotifier.setVerifying(transferId);
                           },
-                          onFileComplete: (fName) {},
+                          onFileComplete: (fName) {
+                            final currentSpeed = transfersNotifier.getById(transferId)?.speed ?? 0.0;
+                            historyNotifier.addEntry({
+                              'id': '${transferId}_$fName',
+                              'fileName': fName,
+                              'fileSize': sizeByName[fName] ?? fileSize,
+                              'direction': 'sending',
+                              'status': 'completed',
+                              'deviceName': activeTargetName,
+                              'filePath': pathByName[fName] ?? finalPaths.first,
+                              'speed': currentSpeed,
+                              'timestamp': DateTime.now().toIso8601String(),
+                            });
+                          },
                           onFileError: (fName, err) {
                             transferFailed = true;
-                            ref.read(activeTransfersProvider.notifier).fail(transferId, '$fName: $err');
+                            transfersNotifier.fail(transferId, '$fName: $err');
+                            historyNotifier.addEntry({
+                              'id': '${transferId}_$fName',
+                              'fileName': fName,
+                              'fileSize': sizeByName[fName] ?? fileSize,
+                              'direction': 'sending',
+                              'status': 'failed',
+                              'deviceName': activeTargetName,
+                              'filePath': pathByName[fName] ?? finalPaths.first,
+                              'speed': 0.0,
+                              'errorMessage': err,
+                              'timestamp': DateTime.now().toIso8601String(),
+                            });
                           },
                           onAllComplete: () {
                             if (!transferFailed) {
-                              ref.read(activeTransfersProvider.notifier).complete(transferId, finalPaths.first);
+                              transfersNotifier.complete(transferId, finalPaths.first);
                             }
                           },
                         );

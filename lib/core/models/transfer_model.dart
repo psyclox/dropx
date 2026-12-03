@@ -1,6 +1,72 @@
 enum TransferStatus { pending, inProgress, verifying, completed, failed, cancelled, paused }
 enum TransferDirection { sending, receiving }
 
+class TransferQueueItem {
+  final int index;
+  final String fileName;
+  final int fileSize;
+  final String? filePath;
+  final TransferStatus status;
+
+  const TransferQueueItem({
+    required this.index,
+    required this.fileName,
+    required this.fileSize,
+    this.filePath,
+    this.status = TransferStatus.pending,
+  });
+
+  TransferQueueItem copyWith({
+    int? index,
+    String? fileName,
+    int? fileSize,
+    String? filePath,
+    TransferStatus? status,
+  }) {
+    return TransferQueueItem(
+      index: index ?? this.index,
+      fileName: fileName ?? this.fileName,
+      fileSize: fileSize ?? this.fileSize,
+      filePath: filePath ?? this.filePath,
+      status: status ?? this.status,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'index': index,
+        'fileName': fileName,
+        'fileSize': fileSize,
+        'filePath': filePath,
+        'status': status.name,
+      };
+
+  factory TransferQueueItem.fromJson(Map<String, dynamic> json) {
+    return TransferQueueItem(
+      index: (json['index'] as num?)?.toInt() ?? 0,
+      fileName: json['fileName'] as String? ?? '',
+      fileSize: (json['fileSize'] as num?)?.toInt() ?? 0,
+      filePath: json['filePath'] as String?,
+      status: TransferStatus.values.firstWhere(
+        (e) => e.name == json['status'],
+        orElse: () => TransferStatus.pending,
+      ),
+    );
+  }
+
+  String get sizeLabel {
+    if (fileSize >= 1024 * 1024 * 1024) {
+      return '${(fileSize / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
+    }
+    if (fileSize >= 1024 * 1024) {
+      return '${(fileSize / 1024 / 1024).toStringAsFixed(1)} MB';
+    }
+    if (fileSize >= 1024) {
+      return '${(fileSize / 1024).toStringAsFixed(0)} KB';
+    }
+    return '$fileSize B';
+  }
+}
+
 class TransferModel {
   final String id;
   final String fileName;
@@ -19,6 +85,8 @@ class TransferModel {
   final int bytesTransferred;
   final double speed; // MB/s
   final String? thumbnailPath;
+  final String? batchId;
+  final List<TransferQueueItem> batchItems;
 
   const TransferModel({
     required this.id,
@@ -38,6 +106,8 @@ class TransferModel {
     this.bytesTransferred = 0,
     this.speed = 0.0,
     this.thumbnailPath,
+    this.batchId,
+    this.batchItems = const [],
   });
 
   TransferModel copyWith({
@@ -58,6 +128,8 @@ class TransferModel {
     int? bytesTransferred,
     double? speed,
     String? thumbnailPath,
+    String? batchId,
+    List<TransferQueueItem>? batchItems,
   }) {
     return TransferModel(
       id: id ?? this.id,
@@ -77,6 +149,8 @@ class TransferModel {
       bytesTransferred: bytesTransferred ?? this.bytesTransferred,
       speed: speed ?? this.speed,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+      batchId: batchId ?? this.batchId,
+      batchItems: batchItems ?? this.batchItems,
     );
   }
 

@@ -118,6 +118,20 @@ class MainActivity: FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "getAvailableStorageBytes" -> {
+                    val path = call.argument<String>("path")
+                    try {
+                        val targetPath = if (path != null && File(path).exists()) {
+                            path
+                        } else {
+                            filesDir.absolutePath
+                        }
+                        val stat = android.os.StatFs(targetPath)
+                        result.success(stat.availableBytes)
+                    } catch (e: Exception) {
+                        result.success(-1L)
+                    }
+                }
                 "acquireMulticastLock" -> {
                     try {
                         if (multicastLock == null) {

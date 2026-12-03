@@ -1,8 +1,11 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/services/network_check_service.dart';
 import '../../shared/widgets/dropx_logo.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -16,8 +19,25 @@ class _SplashScreenState extends State<SplashScreen>
     with TickerProviderStateMixin {
   late AnimationController _pulseController;
   late AnimationController _orbitController;
-  late AnimationController _glowController;
-  late AnimationController _textController;
+  late AnimationController _sweepController;
+  Timer? _statusTimer;
+  int _statusIdx = 0;
+  String? _localIp;
+
+  bool get _isDesktop =>
+      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
+  List<String> get _statusSteps => _isDesktop
+      ? const [
+          'Initializing peer-to-peer Wi-Fi service...',
+          'Binding local discovery port 49152...',
+          'Scanning nearby DropX devices...',
+        ]
+      : const [
+          'Preparing transfer pool...',
+          'Checking local Wi-Fi Direct...',
+          'Ready to discover nearby devices',
+        ];
 
   @override
   void initState() {
@@ -25,340 +45,354 @@ class _SplashScreenState extends State<SplashScreen>
 
     _pulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2000),
-    )..repeat(reverse: true);
+      duration: const Duration(milliseconds: 2400),
+    )..repeat();
 
     _orbitController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 4000),
+      duration: const Duration(milliseconds: 3600),
     )..repeat();
 
-    _glowController = AnimationController(
+    _sweepController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1500),
-    )..repeat(reverse: true);
+      duration: const Duration(milliseconds: 1600),
+    )..repeat();
 
-    _textController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
+    _detectNodeIp();
 
-    // Sequence
-    Future.delayed(const Duration(milliseconds: 400), () {
-      if (mounted) _textController.forward();
+    _statusTimer = Timer.periodic(const Duration(milliseconds: 900), (_) {
+      if (mounted) {
+        setState(() {
+          _statusIdx = (_statusIdx + 1) % _statusSteps.length;
+        });
+      }
     });
 
-    // Navigate after animation
-    Future.delayed(const Duration(milliseconds: 3200), () {
+    Future.delayed(const Duration(milliseconds: 2600), () {
       if (mounted) context.go('/home');
     });
+  }
+
+  Future<void> _detectNodeIp() async {
+    final ip = await NetworkCheckService.getValidLocalIp();
+    if (mounted) {
+      setState(() => _localIp = ip);
+    }
   }
 
   @override
   void dispose() {
     _pulseController.dispose();
     _orbitController.dispose();
-    _glowController.dispose();
-    _textController.dispose();
+    _sweepController.dispose();
+    _statusTimer?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = context.isDarkMode;
+    final secondaryColor = isDark ? AppColors.accent : AppColors.secondary;
+
     return Scaffold(
-      backgroundColor: AppColors.bgBase,
-      body: Stack(
-        children: [
-          // Animated background gradient mesh
-          _buildBackground(),
-          
-          // Floating particles
-          _buildParticles(),
-          
-          // Center logo + text
-          Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildLogo(),
-                const SizedBox(height: 32),
-                _buildText(),
-                const SizedBox(height: 60),
-                _buildTagline(),
-              ],
+      backgroundColor: context.baseColor,
+      body: SafeArea(
+        child: SizedBox(
+          width: double.infinity,
+          height: double.infinity,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: _isDesktop ? 32 : 20,
+              vertical: _isDesktop ? 28 : 28,
             ),
-          ),
-          
-          // Bottom version
-          Positioned(
-            bottom: 48,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: AnimatedBuilder(
-                animation: _textController,
-                builder: (_, __) => Opacity(
-                  opacity: _textController.value,
-                  child: const Text(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+              // Top System Status Bar (Desktop) or Spacer (Mobile)
+              if (_isDesktop)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1024),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: context.surfaceColor,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: context.borderColor),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.wifi_tethering_rounded,
+                              size: 16,
+                              color: secondaryColor,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'LOCAL NODE · ${_localIp ?? 'OFFLINE READY'}',
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                                letterSpacing: 0.2,
+                                color: context.textSecondaryColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        'v$kAppVersion',
+                        style: TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: context.textMutedColor,
+                        ),
+                      ),
+                    ],
+                  ).animate().fadeIn(duration: 350.ms),
+                )
+              else
+                const SizedBox(height: 24),
+
+              // Centered Animated Brand & Loader
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildDiscoveryEmblem(context, secondaryColor),
+                  SizedBox(height: _isDesktop ? 28 : 24),
+
+                  // Brand Title & Tagline
+                  Text(
+                    'DropX',
+                    style: TextStyle(
+                      fontSize: _isDesktop ? 38 : 30,
+                      fontWeight: FontWeight.w800,
+                      color: context.textPrimaryColor,
+                      letterSpacing: -0.5,
+                    ),
+                  ).animate().fadeIn(delay: 150.ms, duration: 400.ms),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: _isDesktop ? 32 : 24,
+                        height: 1,
+                        color: context.borderColor,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        'SHARE WITHOUT LIMITS',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 2.0,
+                          color: context.textSecondaryColor,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        width: _isDesktop ? 32 : 24,
+                        height: 1,
+                        color: context.borderColor,
+                      ),
+                    ],
+                  ).animate().fadeIn(delay: 250.ms, duration: 400.ms),
+
+                  SizedBox(height: _isDesktop ? 32 : 28),
+
+                  // Animated Progress Track & Live Status
+                  SizedBox(
+                    width: _isDesktop ? 320 : 256,
+                    child: Column(
+                      children: [
+                        Container(
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? AppColors.bgCardHover
+                                : const Color(0xFFE7E7F8),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          clipBehavior: Clip.hardEdge,
+                          child: AnimatedBuilder(
+                            animation: _sweepController,
+                            builder: (_, __) {
+                              return LayoutBuilder(
+                                builder: (ctx, constraints) {
+                                  final w = constraints.maxWidth;
+                                  final barW = w * 0.45;
+                                  final t = Curves.easeInOut
+                                      .transform(_sweepController.value);
+                                  final dx = -barW + (w + barW) * t;
+                                  return Stack(
+                                    children: [
+                                      Transform.translate(
+                                        offset: Offset(dx, 0),
+                                        child: Container(
+                                          width: barW,
+                                          height: 6,
+                                          decoration: BoxDecoration(
+                                            color: AppColors.primary,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                },
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: secondaryColor,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 220),
+                              child: Text(
+                                _statusSteps[_statusIdx],
+                                key: ValueKey(_statusIdx),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: context.textSecondaryColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ).animate().fadeIn(delay: 300.ms, duration: 350.ms),
+                ],
+              ),
+
+              // Bottom Hint (Desktop) or Build Version Footer (Mobile)
+              if (_isDesktop)
+                Text(
+                  'Zero cloud dependencies · Direct local network transfer',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: context.textMutedColor,
+                  ),
+                ).animate().fadeIn(delay: 350.ms, duration: 350.ms)
+              else
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
                     'v$kAppVersion',
                     style: TextStyle(
-                      color: AppColors.textMuted,
-                      fontSize: 12,
-                      letterSpacing: 2,
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: context.textMutedColor,
                     ),
-                  ),
+                  ).animate().fadeIn(delay: 350.ms, duration: 350.ms),
                 ),
+            ],
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+
+  Widget _buildDiscoveryEmblem(BuildContext context, Color secondaryColor) {
+    final outerSize = _isDesktop ? 176.0 : 160.0;
+    final orbitSize = _isDesktop ? 160.0 : 144.0;
+
+    return SizedBox(
+      width: outerSize,
+      height: outerSize,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          // Concentric pulse ring 1
+          _buildPulseRing(outerSize, AppColors.primary, 0.0),
+          // Concentric pulse ring 2 (staggered 0.5)
+          _buildPulseRing(outerSize, secondaryColor, 0.5),
+
+          // Rotating dashed orbital arc
+          AnimatedBuilder(
+            animation: _orbitController,
+            builder: (_, __) {
+              return Transform.rotate(
+                angle: _orbitController.value * 2 * pi,
+                child: CustomPaint(
+                  size: Size(orbitSize, orbitSize),
+                  painter: _OrbitalArcPainter(color: secondaryColor),
+                ),
+              );
+            },
+          ),
+
+          // Inner circular emblem container (no glow, slightly larger icon)
+          Container(
+            width: 122,
+            height: 122,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: context.surfaceColor,
+              border: Border.all(color: context.borderColor, width: 1),
+            ),
+            child: const Center(
+              child: DropXLogo(
+                size: 92,
+                borderRadius: 18,
+                fit: BoxFit.contain,
               ),
             ),
           ),
         ],
       ),
-    );
+    )
+        .animate()
+        .scale(
+          begin: const Offset(0.82, 0.82),
+          end: const Offset(1.0, 1.0),
+          duration: 500.ms,
+          curve: Curves.easeOutBack,
+        )
+        .fadeIn(duration: 350.ms);
   }
 
-  Widget _buildBackground() {
+  Widget _buildPulseRing(double size, Color color, double phaseOffset) {
     return AnimatedBuilder(
       animation: _pulseController,
       builder: (_, __) {
-        return Container(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              center: const Alignment(0, -0.2),
-              radius: 1.2 + _pulseController.value * 0.15,
-              colors: [
-                AppColors.primary.withOpacity(0.12 + _pulseController.value * 0.04),
-                AppColors.secondary.withOpacity(0.06),
-                AppColors.bgBase,
-              ],
-              stops: const [0.0, 0.5, 1.0],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildParticles() {
-    return AnimatedBuilder(
-      animation: _orbitController,
-      builder: (context, _) {
-        return CustomPaint(
-          painter: _ParticlePainter(_orbitController.value),
-          size: MediaQuery.of(context).size,
-        );
-      },
-    );
-  }
-
-  Widget _buildLogo() {
-    return AnimatedBuilder(
-      animation: Listenable.merge([_pulseController, _orbitController, _glowController]),
-      builder: (_, __) {
-        final glow = _glowController.value;
-        final orbit = _orbitController.value;
-        
-        return Stack(
-          alignment: Alignment.center,
-          children: [
-            // Outer glow ring
-            Container(
-              width: 140 + glow * 8,
-              height: 140 + glow * 8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    AppColors.primary.withOpacity(0.0),
-                    AppColors.primary.withOpacity(0.08 + glow * 0.06),
-                    AppColors.secondary.withOpacity(0.12 + glow * 0.06),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.3, 0.6, 0.8, 1.0],
-                ),
+        final t = (_pulseController.value + phaseOffset) % 1.0;
+        final scale = 0.88 + (0.34 * Curves.easeOut.transform(t));
+        final opacity = t < 0.7 ? (1.0 - (t / 0.7)) * 0.5 : 0.0;
+        return Transform.scale(
+          scale: scale,
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: color.withOpacity(opacity),
+                width: 1.2,
               ),
-            ),
-            
-            // Orbiting ring
-            Transform.rotate(
-              angle: orbit * 2 * pi,
-              child: Container(
-                width: 120,
-                height: 120,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: AppColors.primary.withOpacity(0.15),
-                    width: 1,
-                  ),
-                ),
-                child: Stack(
-                  children: [
-                    Positioned(
-                      top: 0,
-                      left: 55,
-                      child: Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: AppColors.primary,
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppColors.primary.withOpacity(0.8),
-                              blurRadius: 8,
-                              spreadRadius: 2,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            
-            // Counter-orbiting ring
-            Transform.rotate(
-              angle: -orbit * 2 * pi * 1.5,
-              child: Container(
-                width: 96,
-                height: 96,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: AppColors.secondary.withOpacity(0.12),
-                    width: 1,
-                  ),
-                ),
-                child: Stack(
-                  children: [
-                    Positioned(
-                      bottom: 0,
-                      left: 43,
-                      child: Container(
-                        width: 5,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: AppColors.secondary,
-                          boxShadow: [
-                            BoxShadow(
-                              color: AppColors.secondary.withOpacity(0.8),
-                              blurRadius: 8,
-                              spreadRadius: 2,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            
-            // Logo container with official DropX brand asset
-            Container(
-              width: 86,
-              height: 86,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(22),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.primary.withOpacity(0.45 + glow * 0.2),
-                    blurRadius: 28 + glow * 8,
-                    spreadRadius: 2,
-                  ),
-                  BoxShadow(
-                    color: AppColors.secondary.withOpacity(0.25 + glow * 0.1),
-                    blurRadius: 42 + glow * 10,
-                    spreadRadius: 4,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: const DropXLogo(
-                size: 86,
-                borderRadius: 22,
-                fit: BoxFit.contain,
-              ),
-            ),
-          ],
-        );
-      },
-    )
-    .animate()
-    .scale(
-      begin: const Offset(0.3, 0.3),
-      end: const Offset(1.0, 1.0),
-      duration: 800.ms,
-      curve: Curves.elasticOut,
-    )
-    .fadeIn(duration: 400.ms);
-  }
-
-  Widget _buildText() {
-    return AnimatedBuilder(
-      animation: _textController,
-      builder: (_, __) {
-        return Opacity(
-          opacity: _textController.value,
-          child: Transform.translate(
-            offset: Offset(0, 20 * (1 - _textController.value)),
-            child: ShaderMask(
-              shaderCallback: (bounds) => const LinearGradient(
-                colors: [AppColors.primary, AppColors.secondary, AppColors.accent],
-                stops: [0.0, 0.6, 1.0],
-              ).createShader(bounds),
-              child: const Text(
-                'DropX',
-                style: TextStyle(
-                  fontSize: 52,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -2,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildTagline() {
-    return AnimatedBuilder(
-      animation: _textController,
-      builder: (_, __) {
-        final delayed = (_textController.value - 0.3).clamp(0.0, 1.0) / 0.7;
-        return Opacity(
-          opacity: delayed,
-          child: Transform.translate(
-            offset: Offset(0, 16 * (1 - delayed)),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 24,
-                  height: 1,
-                  color: AppColors.textMuted,
-                ),
-                const SizedBox(width: 12),
-                const Text(
-                  'SHARE WITHOUT LIMITS',
-                  style: TextStyle(
-                    color: AppColors.textMuted,
-                    fontSize: 11,
-                    letterSpacing: 3,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Container(
-                  width: 24,
-                  height: 1,
-                  color: AppColors.textMuted,
-                ),
-              ],
             ),
           ),
         );
@@ -367,58 +401,29 @@ class _SplashScreenState extends State<SplashScreen>
   }
 }
 
+class _OrbitalArcPainter extends CustomPainter {
+  final Color color;
 
-
-// ─── Particle Painter ────────────────────────────────────────────────────────
-
-class _ParticlePainter extends CustomPainter {
-  final double progress;
-  static final List<_Particle> _particles = List.generate(30, (i) => _Particle(i));
-
-  _ParticlePainter(this.progress);
+  _OrbitalArcPainter({required this.color});
 
   @override
   void paint(Canvas canvas, Size size) {
-    for (final p in _particles) {
-      final x = (p.x + progress * p.speedX) % 1.0;
-      final y = (p.y + progress * p.speedY) % 1.0;
-      final opacity = (sin(progress * 2 * pi + p.phase) * 0.5 + 0.5) * p.maxOpacity;
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (size.width / 2) - 6;
+    final rect = Rect.fromCircle(center: center, radius: radius);
 
-      final paint = Paint()
-        ..color = p.color.withOpacity(opacity)
-        ..style = PaintingStyle.fill;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round;
 
-      canvas.drawCircle(
-        Offset(x * size.width, y * size.height),
-        p.radius,
-        paint,
-      );
-    }
+    // Two opposing orbital arcs matching stroke-dasharray="48 180"
+    canvas.drawArc(rect, 0, 0.65, false, paint);
+    canvas.drawArc(rect, pi, 0.65, false, paint);
   }
 
   @override
-  bool shouldRepaint(_ParticlePainter old) => old.progress != progress;
-}
-
-class _Particle {
-  late final double x;
-  late final double y;
-  late final double speedX;
-  late final double speedY;
-  late final double radius;
-  late final double phase;
-  late final double maxOpacity;
-  late final Color color;
-
-  _Particle(int seed) {
-    final rand = Random(seed * 7919);
-    x = rand.nextDouble();
-    y = rand.nextDouble();
-    speedX = (rand.nextDouble() - 0.5) * 0.08;
-    speedY = (rand.nextDouble() - 0.5) * 0.08;
-    radius = rand.nextDouble() * 2 + 0.5;
-    phase = rand.nextDouble() * 2 * pi;
-    maxOpacity = rand.nextDouble() * 0.4 + 0.05;
-    color = rand.nextBool() ? AppColors.primary : AppColors.secondary;
-  }
+  bool shouldRepaint(_OrbitalArcPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

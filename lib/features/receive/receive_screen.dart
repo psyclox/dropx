@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_icons.dart';
@@ -74,9 +77,8 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
     }
 
     if (ready && validIp != null) {
-      if (!_isListening) {
-        _startServer();
-      }
+      // Always refresh server callbacks when ReceiveScreen is active (even if server is already running)
+      _startServer();
     } else {
       if (_isListening) {
         _stopServer();
@@ -108,27 +110,65 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
 
     try {
       final transferService = ref.read(transferServiceProvider);
+      final transfersNotifier = ref.read(activeTransfersProvider.notifier);
+      final historyNotifier = ref.read(transferHistoryProvider.notifier);
       final profile = ref.read(userProfileProvider);
       await transferService.startServer(
         deviceName: profile.name,
         deviceId: profile.deviceId,
         onTransferStarted: (transfer) {
-          ref.read(activeTransfersProvider.notifier).add(transfer);
-          if (mounted) {
-            context.go('/home/transfer/${transfer.id}');
-          }
+          transfersNotifier.add(transfer);
+          try {
+            if (mounted && context.mounted) {
+              context.go('/home/transfer/${transfer.id}');
+            }
+          } catch (_) {}
         },
         onProgress: (id, bytes, total) {
-          ref.read(activeTransfersProvider.notifier).updateProgress(id, bytes, total);
+          transfersNotifier.updateProgress(id, bytes, total);
         },
         onVerifying: (id) {
-          ref.read(activeTransfersProvider.notifier).setVerifying(id);
+          transfersNotifier.setVerifying(id);
         },
         onComplete: (id, path) {
-          ref.read(activeTransfersProvider.notifier).complete(id, path);
+          final existing = transfersNotifier.getById(id);
+          transfersNotifier.complete(id, path);
+          historyNotifier.addEntry({
+            'id': id,
+            'fileName': existing?.fileName ?? path.split(Platform.pathSeparator).last,
+            'fileSize': existing?.fileSize ?? 0,
+            'direction': 'receiving',
+            'status': 'completed',
+            'deviceName': existing?.senderName ?? 'Unknown Device',
+            'filePath': path,
+            'speed': existing?.speed ?? 0.0,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
         },
         onError: (id, err) {
-          ref.read(activeTransfersProvider.notifier).fail(id, err);
+          final existing = transfersNotifier.getById(id);
+          transfersNotifier.fail(id, err);
+          historyNotifier.addEntry({
+            'id': id,
+            'fileName': existing?.fileName ?? 'Transfer',
+            'fileSize': existing?.fileSize ?? 0,
+            'direction': 'receiving',
+            'status': 'failed',
+            'deviceName': existing?.senderName ?? 'Unknown Device',
+            'filePath': existing?.filePath,
+            'speed': 0.0,
+            'errorMessage': err,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
+        },
+        onBatchItemStatus: (id, idx, status) {
+          transfersNotifier.updateBatchItemStatus(id, idx, status);
+        },
+        onCurrentFileChanged: (id, idx, fName, totalBytes) {
+          transfersNotifier.updateCurrentFile(id, idx, fName, totalBytes);
+        },
+        onBatchCancelled: (id) {
+          transfersNotifier.cancel(id);
         },
       );
 
@@ -606,7 +646,35 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
                 ),
               ),
               const Spacer(),
-              Icon(Icons.qr_code_2_rounded, size: 22, color: context.textMutedColor),
+              if (!Platform.isWindows && !Platform.isMacOS && !Platform.isLinux)
+                GestureDetector(
+                  onTap: () => _showSenderQrScanner(context),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.primary.withOpacity(0.3)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.qr_code_scanner_rounded, size: 15, color: AppColors.primary),
+                        SizedBox(width: 5),
+                        Text(
+                          'Scan Sender QR',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                Icon(Icons.qr_code_2_rounded, size: 22, color: context.textMutedColor),
             ],
           ),
           const SizedBox(height: 20),
@@ -797,6 +865,156 @@ class _ReceiveScreenState extends ConsumerState<ReceiveScreen>
         ],
       ),
     );
+  }
+
+  void _showSenderQrScanner(BuildContext context) {
+    final controller = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+    );
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.black,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        bool handled = false;
+        return ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.72,
+            child: Stack(
+              children: [
+                MobileScanner(
+                  controller: controller,
+                  onDetect: (capture) {
+                    if (handled) return;
+                    for (final barcode in capture.barcodes) {
+                      final val = barcode.rawValue;
+                      if (val != null && val.startsWith('dropx://')) {
+                        handled = true;
+                        controller.dispose();
+                        Navigator.pop(ctx);
+                        _pairWithSenderQr(val);
+                        break;
+                      }
+                    }
+                  },
+                ),
+                Center(
+                  child: Container(
+                    width: 240,
+                    height: 240,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: AppColors.accent, width: 3),
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 16,
+                  left: 16,
+                  right: 16,
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.65),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Text(
+                          'Scan PC / Sender QR Code',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      GestureDetector(
+                        onTap: () {
+                          controller.dispose();
+                          Navigator.pop(ctx);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.65),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.close_rounded, color: Colors.white, size: 22),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _pairWithSenderQr(String qrData) async {
+    try {
+      final uri = Uri.parse(qrData);
+      final senderIp = uri.host;
+      final senderPort = uri.hasPort ? uri.port : kTransferPort;
+      final senderName = Uri.decodeComponent(uri.queryParameters['name'] ?? 'DropX Sender');
+
+      if (!_isListening) {
+        await _startServer();
+      }
+      final myIp = _myIp ?? await NetworkCheckService.getValidLocalIp();
+      if (myIp == null || myIp.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Cannot detect local IP. Ensure Wi-Fi or Hotspot is active.'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+        return;
+      }
+
+      final profile = ref.read(userProfileProvider);
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+      try {
+        final req = await client.post(senderIp, senderPort, '/announce');
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode({
+          'deviceId': profile.deviceId,
+          'deviceName': profile.name,
+          'ip': myIp,
+          'platform': Platform.operatingSystem,
+          'port': kTransferPort,
+        }));
+        await req.close();
+      } finally {
+        client.close();
+      }
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Paired with $senderName! Ready to receive files.'),
+          backgroundColor: AppColors.accent,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not pair with sender: $e'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+    }
   }
 }
 

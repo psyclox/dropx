@@ -1,66 +1,66 @@
 import 'package:flutter/material.dart';
 
-const String kAppVersion = '1.0.1 (Build 2)';
+const String kAppVersion = '1.1.2 (Build 13)';
 
 class AppColors {
-  // Primary gradient colors
-  static const Color primary = Color(0xFF4F6EFF);
-  static const Color primaryLight = Color(0xFF7089FF);
-  static const Color primaryDark = Color(0xFF3251E8);
-  static const Color secondary = Color(0xFF8B5CF6);
-  static const Color accent = Color(0xFF06D6C3);
+  // Primary & Secondary tokens from new design
+  static const Color primary = Color(0xFF6C5CE7);
+  static const Color primaryLight = Color(0xFFC6BFFF);
+  static const Color primaryDark = Color(0xFF5341CD);
+  static const Color secondary = Color(0xFF01B8D9);
+  static const Color accent = Color(0xFF48D7F9);
   static const Color accentPink = Color(0xFFFF4F8B);
   
-  // Background layers
-  static const Color bgBase = Color(0xFF0A0A0F);
-  static const Color bgSurface = Color(0xFF12121A);
-  static const Color bgCard = Color(0xFF1A1A26);
-  static const Color bgCardHover = Color(0xFF1E1E2E);
-  static const Color bgModal = Color(0xFF14141E);
+  // Background layers (Dark Surface Container hierarchy)
+  static const Color bgBase = Color(0xFF11131E);
+  static const Color bgSurface = Color(0xFF191B27);
+  static const Color bgCard = Color(0xFF1D1F2B);
+  static const Color bgCardHover = Color(0xFF272936);
+  static const Color bgModal = Color(0xFF0B0D19);
   
   // Borders & dividers
-  static const Color border = Color(0xFF2A2A3D);
-  static const Color borderLight = Color(0xFF35355A);
+  static const Color border = Color(0xFF474554);
+  static const Color borderLight = Color(0xFF5A576B);
   
   // Text
-  static const Color textPrimary = Color(0xFFFFFFFF);
-  static const Color textSecondary = Color(0xFFB0B0C8);
-  static const Color textMuted = Color(0xFF6B6B88);
-  static const Color textDisabled = Color(0xFF3A3A55);
+  static const Color textPrimary = Color(0xFFE1E1F2);
+  static const Color textSecondary = Color(0xFFC8C4D7);
+  static const Color textMuted = Color(0xFF928EA0);
+  static const Color textDisabled = Color(0xFF5A576B);
   
   // Status
-  static const Color success = Color(0xFF00D68F);
-  static const Color warning = Color(0xFFFFBB38);
-  static const Color error = Color(0xFFFF4F6D);
-  static const Color info = Color(0xFF4F9EFF);
+  static const Color success = Color(0xFF10B981);
+  static const Color warning = Color(0xFFF59E0B);
+  static const Color error = Color(0xFFFFB3AD);
+  static const Color info = Color(0xFF48D7F9);
   
   // Gradients
   static const LinearGradient primaryGradient = LinearGradient(
-    colors: [primary, secondary],
+    colors: [Color(0xFF6C5CE7), Color(0xFF5341CD)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
   
   static const LinearGradient accentGradient = LinearGradient(
-    colors: [accent, primary],
+    colors: [Color(0xFF48D7F9), Color(0xFF6C5CE7)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
   
   static const LinearGradient bgGradient = LinearGradient(
-    colors: [bgBase, Color(0xFF0D0D18)],
+    colors: [bgBase, Color(0xFF0B0D19)],
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
   );
   
   static const LinearGradient sendGradient = LinearGradient(
-    colors: [Color(0xFF4F6EFF), Color(0xFF8B5CF6)],
+    colors: [Color(0xFF6C5CE7), Color(0xFF5341CD)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
   
   static const LinearGradient receiveGradient = LinearGradient(
-    colors: [Color(0xFF06D6C3), Color(0xFF4F6EFF)],
+    colors: [Color(0xFF01B8D9), Color(0xFF00687B)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
@@ -549,11 +549,11 @@ class AppTheme {
 
 extension AppThemeContext on BuildContext {
   bool get isDarkMode => Theme.of(this).brightness == Brightness.dark;
-  Color get surfaceColor => isDarkMode ? AppColors.bgSurface : Colors.white;
+  Color get surfaceColor => isDarkMode ? AppColors.bgSurface : const Color(0xFFF4F2FF);
   Color get cardColor => isDarkMode ? AppColors.bgCard : Colors.white;
-  Color get baseColor => isDarkMode ? AppColors.bgBase : const Color(0xFFF6F8FC);
-  Color get textPrimaryColor => isDarkMode ? AppColors.textPrimary : const Color(0xFF0F172A);
-  Color get textSecondaryColor => isDarkMode ? AppColors.textSecondary : const Color(0xFF475569);
-  Color get textMutedColor => isDarkMode ? AppColors.textMuted : const Color(0xFF94A3B8);
-  Color get borderColor => isDarkMode ? AppColors.border : const Color(0xFFE2E8F0);
+  Color get baseColor => isDarkMode ? AppColors.bgBase : const Color(0xFFFBF8FF);
+  Color get textPrimaryColor => isDarkMode ? AppColors.textPrimary : const Color(0xFF191B27);
+  Color get textSecondaryColor => isDarkMode ? AppColors.textSecondary : const Color(0xFF474554);
+  Color get textMutedColor => isDarkMode ? AppColors.textMuted : const Color(0xFF787586);
+  Color get borderColor => isDarkMode ? AppColors.border : const Color(0xFFC8C4D7);
 }

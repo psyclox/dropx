@@ -1,8 +1,10 @@
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 class StorageService {
+  static const MethodChannel _channel = MethodChannel('com.dropx/apps');
   static Future<Directory> getDropXDirectory() async {
     Directory dropXDir;
     
@@ -77,5 +79,47 @@ class StorageService {
   static Future<String> getDropXDirectoryPath() async {
     final dir = await getDropXDirectory();
     return dir.path;
+  }
+
+  /// Returns available free storage space in bytes for the DropX destination directory,
+  /// or -1 if unavailable.
+  static Future<int> getAvailableStorageBytes([String? targetPath]) async {
+    try {
+      final dirPath = targetPath ?? await getDropXDirectoryPath();
+      if (Platform.isAndroid) {
+        final bytes = await _channel.invokeMethod<int>(
+          'getAvailableStorageBytes',
+          {'path': dirPath},
+        );
+        return bytes ?? -1;
+      } else if (Platform.isWindows) {
+        final root = p.rootPrefix(dirPath).replaceAll('\\', '');
+        final drive = root.isNotEmpty ? root : 'C:';
+        final result = await Process.run(
+          'fsutil',
+          ['volume', 'diskfree', drive],
+        ).timeout(const Duration(seconds: 2));
+        if (result.exitCode == 0) {
+          // Matches first large byte count (Total free bytes / Total # of avail free bytes)
+          final lines = result.stdout.toString().split('\n');
+          for (final line in lines) {
+            final match = RegExp(r':\s*([\d,]+)\s*\(').firstMatch(line);
+            if (match != null) {
+              final cleaned = match.group(1)!.replaceAll(',', '');
+              final parsed = int.tryParse(cleaned);
+              if (parsed != null) return parsed;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return -1;
+  }
+
+  static String formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 }

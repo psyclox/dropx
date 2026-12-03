@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:go_router/go_router.dart';
+import 'package:open_filex/open_filex.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_icons.dart';
 import '../../shared/widgets/svg_icon_widget.dart';
@@ -35,7 +37,41 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
 
   @override
   Widget build(BuildContext context) {
-    final transfers = ref.watch(activeTransfersProvider);
+    final activeTransfers = ref.watch(activeTransfersProvider);
+    final persistedEntries = ref.watch(transferHistoryProvider);
+
+    // Merge active session transfers + persisted history entries (deduplicated)
+    final Map<String, TransferModel> merged = {};
+    for (final t in activeTransfers) {
+      merged[t.id] = t;
+    }
+    for (final item in persistedEntries) {
+      final id = item['id'] as String? ?? '';
+      if (id.isEmpty || merged.containsKey(id)) continue;
+      final dirStr = item['direction'] as String? ?? 'receiving';
+      final statusStr = item['status'] as String? ?? 'completed';
+      merged[id] = TransferModel(
+        id: id,
+        fileName: item['fileName'] as String? ?? 'Unknown File',
+        fileSize: (item['fileSize'] as num?)?.toInt() ?? 0,
+        mimeType: item['mimeType'] as String? ?? 'application/octet-stream',
+        senderName: item['deviceName'] as String? ?? 'Unknown Device',
+        status: TransferStatus.values.firstWhere(
+          (e) => e.name == statusStr,
+          orElse: () => TransferStatus.completed,
+        ),
+        createdAt: item['timestamp'] != null
+            ? DateTime.tryParse(item['timestamp'] as String) ?? DateTime.now()
+            : DateTime.now(),
+        direction: dirStr == 'sending' ? TransferDirection.sending : TransferDirection.receiving,
+        filePath: item['filePath'] as String?,
+        errorMessage: item['errorMessage'] as String?,
+        progress: statusStr == 'completed' ? 1.0 : 0.0,
+        speed: (item['speed'] as num?)?.toDouble() ?? 0.0,
+      );
+    }
+    final transfers = merged.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
     return Scaffold(
       backgroundColor: context.baseColor,
@@ -222,14 +258,157 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen>
       itemCount: filtered.length,
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
+        final item = filtered[index];
+        final isReceivedFile = item.direction == TransferDirection.receiving &&
+            item.status == TransferStatus.completed &&
+            item.filePath != null &&
+            item.filePath!.isNotEmpty;
+
         return _HistoryCard(
-          transfer: filtered[index],
-          onTap: () => context.go('/home/transfer/${filtered[index].id}'),
+          transfer: item,
+          onTap: () {
+            if (isReceivedFile) {
+              _showReceivedFileOptions(context, item);
+            } else {
+              context.go('/home/transfer/${item.id}');
+            }
+          },
+          onOpenWith: isReceivedFile ? () => _openReceivedFile(context, item.filePath!) : null,
+          onDeleteFile: isReceivedFile ? () => _confirmDeleteFile(context, item) : null,
           onDelete: () {
-            ref.read(activeTransfersProvider.notifier).remove(filtered[index].id);
+            ref.read(activeTransfersProvider.notifier).remove(item.id);
+            ref.read(transferHistoryProvider.notifier).removeEntry(item.id);
           },
         ).animate().fadeIn(delay: Duration(milliseconds: index * 40)).slideY(begin: 0.2);
       },
+    );
+  }
+
+  Future<void> _openReceivedFile(BuildContext context, String filePath) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('File no longer exists on device.'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+      return;
+    }
+    try {
+      final result = await OpenFilex.open(filePath);
+      if (result.type != ResultType.done && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(result.message)),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open file: $e')),
+        );
+      }
+    }
+  }
+
+  void _showReceivedFileOptions(BuildContext context, TransferModel transfer) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: context.cardColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + MediaQuery.of(ctx).padding.bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              transfer.fileName,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: context.textPrimaryColor,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${transfer.sizeLabel} • From ${transfer.senderName}',
+              style: TextStyle(fontSize: 12, color: context.textMutedColor),
+            ),
+            const SizedBox(height: 18),
+            ListTile(
+              leading: const Icon(Icons.open_in_new_rounded, color: AppColors.primary),
+              title: Text('Open With', style: TextStyle(color: context.textPrimaryColor, fontWeight: FontWeight.w600)),
+              subtitle: Text('Choose an app to open this file', style: TextStyle(color: context.textMutedColor, fontSize: 12)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              onTap: () {
+                Navigator.pop(ctx);
+                if (transfer.filePath != null) {
+                  _openReceivedFile(context, transfer.filePath!);
+                }
+              },
+            ),
+            const SizedBox(height: 6),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded, color: AppColors.error),
+              title: const Text('Delete File', style: TextStyle(color: AppColors.error, fontWeight: FontWeight.w600)),
+              subtitle: Text('Delete file from device & remove from history', style: TextStyle(color: context.textMutedColor, fontSize: 12)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _confirmDeleteFile(context, transfer);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _confirmDeleteFile(BuildContext context, TransferModel transfer) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: context.cardColor,
+        title: Text('Delete File?', style: TextStyle(color: context.textPrimaryColor)),
+        content: Text(
+          'Delete "${transfer.fileName}" from your device storage and transfer history?',
+          style: TextStyle(color: context.textSecondaryColor, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              if (transfer.filePath != null) {
+                try {
+                  final f = File(transfer.filePath!);
+                  if (await f.exists()) {
+                    await f.delete();
+                  }
+                } catch (_) {}
+              }
+              ref.read(activeTransfersProvider.notifier).remove(transfer.id);
+              await ref.read(transferHistoryProvider.notifier).removeEntry(transfer.id);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Deleted ${transfer.fileName}')),
+                );
+              }
+            },
+            child: const Text('Delete', style: TextStyle(color: AppColors.error)),
+          ),
+        ],
+      ),
     );
   }
 
@@ -304,11 +483,15 @@ class _HistoryCard extends StatefulWidget {
   final TransferModel transfer;
   final VoidCallback onTap;
   final VoidCallback onDelete;
+  final VoidCallback? onOpenWith;
+  final VoidCallback? onDeleteFile;
 
   const _HistoryCard({
     required this.transfer,
     required this.onTap,
     required this.onDelete,
+    this.onOpenWith,
+    this.onDeleteFile,
   });
 
   @override
@@ -421,6 +604,48 @@ class _HistoryCardState extends State<_HistoryCard> {
                           ),
                         ),
                       ),
+                      if (widget.onOpenWith != null || widget.onDeleteFile != null) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (widget.onOpenWith != null)
+                              Tooltip(
+                                message: 'Open With',
+                                child: InkWell(
+                                  onTap: widget.onOpenWith,
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primary.withOpacity(0.12),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Icon(Icons.open_in_new_rounded, size: 15, color: AppColors.primary),
+                                  ),
+                                ),
+                              ),
+                            if (widget.onOpenWith != null && widget.onDeleteFile != null)
+                              const SizedBox(width: 6),
+                            if (widget.onDeleteFile != null)
+                              Tooltip(
+                                message: 'Delete File',
+                                child: InkWell(
+                                  onTap: widget.onDeleteFile,
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.error.withOpacity(0.12),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Icon(Icons.delete_outline_rounded, size: 15, color: AppColors.error),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -468,6 +693,48 @@ class _HistoryCardState extends State<_HistoryCard> {
                           ),
                         ],
                       ),
+                      if (widget.onOpenWith != null || widget.onDeleteFile != null) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (widget.onOpenWith != null)
+                              Tooltip(
+                                message: 'Open With',
+                                child: InkWell(
+                                  onTap: widget.onOpenWith,
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primary.withOpacity(0.12),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Icon(Icons.open_in_new_rounded, size: 15, color: AppColors.primary),
+                                  ),
+                                ),
+                              ),
+                            if (widget.onOpenWith != null && widget.onDeleteFile != null)
+                              const SizedBox(width: 6),
+                            if (widget.onDeleteFile != null)
+                              Tooltip(
+                                message: 'Delete File',
+                                child: InkWell(
+                                  onTap: widget.onDeleteFile,
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.error.withOpacity(0.12),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Icon(Icons.delete_outline_rounded, size: 15, color: AppColors.error),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),

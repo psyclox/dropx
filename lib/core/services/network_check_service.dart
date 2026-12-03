@@ -52,6 +52,41 @@ class NetworkCheckService {
         n.startsWith('ipa');
   }
 
+  /// Determines if a network interface is a virtual/hypervisor/VPN adapter (not physical Wi-Fi/LAN)
+  static bool isVirtualInterface(String name) {
+    final n = name.toLowerCase();
+    // Keep Windows Wi-Fi Direct / Mobile Hotspot adapters (192.168.137.1)
+    if (n.contains('wi-fi direct') || n.contains('wifi direct')) return false;
+    return n.contains('vmware') ||
+        n.contains('vmnet') ||
+        n.contains('virtual') ||
+        n.contains('vbox') ||
+        n.contains('hyper-v') ||
+        n.contains('vethernet') ||
+        n.contains('wsl') ||
+        n.contains('docker') ||
+        n.contains('bluetooth') ||
+        n.contains('npcap') ||
+        n.contains('teredo') ||
+        n.contains('isatap') ||
+        n.contains('loopback');
+  }
+
+  /// Physical Wi-Fi / Hotspot / Ethernet adapter priority check
+  static bool isPreferredLanInterface(String name) {
+    final n = name.toLowerCase();
+    return n.contains('wi-fi') ||
+        n.contains('wifi') ||
+        n.contains('wlan') ||
+        n.contains('wireless') ||
+        n.contains('ap0') ||
+        n.contains('swlan') ||
+        n.contains('softap') ||
+        n.contains('ethernet') ||
+        n.startsWith('eth') ||
+        n.startsWith('en');
+  }
+
   /// Acquire Android MulticastLock to allow receiving UDP discovery packets
   static Future<void> acquireMulticastLock() async {
     if (Platform.isAndroid) {
@@ -109,7 +144,7 @@ class NetworkCheckService {
         type: InternetAddressType.IPv4,
       );
       for (final iface in interfaces) {
-        if (isCellularInterface(iface.name)) continue;
+        if (isCellularInterface(iface.name) || isVirtualInterface(iface.name)) continue;
         for (final addr in iface.addresses) {
           final ip = addr.address;
           if (ip.startsWith('192.168.43.') ||
@@ -181,7 +216,7 @@ class NetworkCheckService {
         type: InternetAddressType.IPv4,
       );
       for (final iface in interfaces) {
-        if (isCellularInterface(iface.name)) continue;
+        if (isCellularInterface(iface.name) || isVirtualInterface(iface.name)) continue;
         for (final addr in iface.addresses) {
           final ip = addr.address;
           if (ip.startsWith('127.')) continue;
@@ -217,7 +252,7 @@ class NetworkCheckService {
     );
   }
 
-  /// Find valid local IPv4 for offline transfer (ignores cellular IPs like rmnet)
+  /// Find valid local IPv4 for offline transfer (ignores cellular & virtual adapters)
   static Future<String?> getValidLocalIp() async {
     try {
       final interfaces = await NetworkInterface.list(
@@ -225,28 +260,96 @@ class NetworkCheckService {
         type: InternetAddressType.IPv4,
       );
 
-      String? bestIp;
+      String? preferred192;
+      String? other192;
+      String? preferredOther;
+      String? fallbackIp;
 
       for (final iface in interfaces) {
-        if (isCellularInterface(iface.name)) continue;
+        if (isCellularInterface(iface.name) || isVirtualInterface(iface.name)) continue;
+        final isPreferred = isPreferredLanInterface(iface.name);
 
         for (final addr in iface.addresses) {
           final ip = addr.address;
-          if (ip.startsWith('127.')) continue;
+          if (ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
 
-          // Priority 1: Standard local Wi-Fi / Hotspot gateway
           if (ip.startsWith('192.168.')) {
-            return ip;
-          }
-          // Priority 2: Private class B / A subnets
-          if (ip.startsWith('172.') || ip.startsWith('10.')) {
-            bestIp ??= ip;
+            if (isPreferred) return ip;
+            preferred192 ??= ip;
+          } else if (ip.startsWith('172.') || ip.startsWith('10.')) {
+            if (isPreferred) {
+              preferredOther ??= ip;
+            } else {
+              fallbackIp ??= ip;
+            }
+          } else {
+            other192 ??= ip;
           }
         }
       }
-      return bestIp;
+      return preferred192 ?? preferredOther ?? fallbackIp ?? other192;
     } catch (_) {}
     return null;
+  }
+
+  /// Returns all active non-cellular, non-virtual local IPv4 addresses
+  static Future<List<String>> getAllLocalIps() async {
+    final ips = <String>[];
+    try {
+      final interfaces = await NetworkInterface.list(
+        includeLoopback: false,
+        type: InternetAddressType.IPv4,
+      );
+      for (final iface in interfaces) {
+        if (isCellularInterface(iface.name) || isVirtualInterface(iface.name)) continue;
+        for (final addr in iface.addresses) {
+          final ip = addr.address;
+          if (ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
+          if (!ips.contains(ip)) {
+            ips.add(ip);
+          }
+        }
+      }
+    } catch (_) {}
+    return ips;
+  }
+
+  /// Read OS ARP neighbor table to instantly find connected hotspot clients or gateway IPs
+  static Future<List<String>> getArpNeighborIps() async {
+    final ips = <String>[];
+    try {
+      if (Platform.isAndroid || Platform.isLinux) {
+        final arpFile = File('/proc/net/arp');
+        if (await arpFile.exists()) {
+          final lines = await arpFile.readAsLines();
+          for (final line in lines.skip(1)) {
+            final parts = line.trim().split(RegExp(r'\s+'));
+            if (parts.length >= 4) {
+              final ip = parts[0];
+              final flags = parts[2];
+              final mac = parts[3];
+              // Skip incomplete/zero MAC entries
+              if (flags != '0x0' && mac != '00:00:00:00:00:00' && !ip.startsWith('127.')) {
+                if (!ips.contains(ip)) ips.add(ip);
+              }
+            }
+          }
+        }
+      } else if (Platform.isWindows) {
+        final result = await Process.run('arp', ['-a']).timeout(const Duration(seconds: 2));
+        if (result.exitCode == 0) {
+          final output = result.stdout.toString();
+          final regex = RegExp(r'\b((?:192\.168|10|172\.(?:1[6-9]|2\d|3[0-1]))\.\d{1,3}\.\d{1,3})\b');
+          for (final match in regex.allMatches(output)) {
+            final ip = match.group(1);
+            if (ip != null && !ip.endsWith('.255') && !ip.endsWith('.0') && !ips.contains(ip)) {
+              ips.add(ip);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return ips;
   }
 
   /// Opens Wi-Fi, Hotspot, or Location settings
@@ -263,7 +366,8 @@ class NetworkCheckService {
       } catch (_) {}
     } else if (Platform.isWindows) {
       try {
-        await Process.run('cmd', ['/c', 'start', 'ms-settings:network-wifi']);
+        final uri = hotspot ? 'ms-settings:network-mobilehotspot' : 'ms-settings:network-wifi';
+        await Process.run('cmd', ['/c', 'start', uri]);
       } catch (_) {}
     }
   }

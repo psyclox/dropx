@@ -108,10 +108,14 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
                         const SizedBox(height: 32),
                         _buildProgressCard(transfer),
                         const SizedBox(height: 16),
+                        if (transfer.batchItems.length > 1) ...[
+                          _buildBatchQueueCard(transfer),
+                          const SizedBox(height: 16),
+                        ],
                         _buildTransferDetails(transfer),
                         const SizedBox(height: 24),
                         if (transfer.isCompleted) _buildCompletedActions(context, transfer),
-                        if (transfer.isFailed) _buildFailedActions(context),
+                        if (transfer.isFailed || transfer.isCancelled) _buildFailedActions(context, transfer),
                         if (transfer.isActive) _buildActiveActions(transfer),
                       ],
                     ),
@@ -175,7 +179,7 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
           Expanded(
             child: Row(
               children: [
-                const DropXLogo(size: 26, borderRadius: 7),
+                const DropXLogo(size: 32, borderRadius: 8),
                 const SizedBox(width: 8),
                 Text(
                   transfer.direction == TransferDirection.sending
@@ -518,14 +522,29 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
                     fontWeight: FontWeight.w600,
                   ),
                 ),
+              ] else if (transfer.isCancelled) ...[
+                SvgIconWidget(svgPath: AppIcons.close, size: 14, color: AppColors.warning),
+                const SizedBox(width: 6),
+                const Text(
+                  'Transfer Cancelled',
+                  style: TextStyle(
+                    color: AppColors.warning,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ] else if (transfer.isFailed) ...[
                 SvgIconWidget(svgPath: AppIcons.warning, size: 14, color: AppColors.error),
-                const SizedBox(width: 4),
-                Text(
-                  transfer.errorMessage ?? 'Transfer failed',
-                  style: const TextStyle(
-                    color: AppColors.error,
-                    fontSize: 12,
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    transfer.errorMessage ?? 'Transfer failed',
+                    style: const TextStyle(
+                      color: AppColors.error,
+                      fontSize: 12,
+                    ),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],
@@ -647,14 +666,15 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
     );
   }
 
-  Widget _buildFailedActions(BuildContext context) {
+  Widget _buildFailedActions(BuildContext context, TransferModel transfer) {
+    final isSending = transfer.direction == TransferDirection.sending;
     return Column(
       children: [
         _ActionButton(
-          label: 'Retry Connection & Send',
-          iconPath: AppIcons.refresh,
+          label: isSending ? 'Retry Connection & Send' : 'Back to Receive Screen',
+          iconPath: isSending ? AppIcons.refresh : AppIcons.receive,
           gradient: AppColors.primaryGradient,
-          onTap: () => context.go('/home/connect'),
+          onTap: () => context.go(isSending ? '/home/connect' : '/home/receive'),
         ),
         const SizedBox(height: 10),
         _ActionButton(
@@ -668,17 +688,198 @@ class _TransferScreenState extends ConsumerState<TransferScreen>
     );
   }
 
+  Widget _buildBatchQueueCard(TransferModel transfer) {
+    final isSending = transfer.direction == TransferDirection.sending;
+    final completedCount = transfer.batchItems.where((i) => i.status == TransferStatus.completed).length;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.bgCard,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.queue_music_rounded, size: 16, color: AppColors.primary),
+              const SizedBox(width: 8),
+              Text(
+                'Transfer Queue (${transfer.batchItems.length} files)',
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '$completedCount/${transfer.batchItems.length} done',
+                style: const TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: ListView.separated(
+              shrinkWrap: true,
+              physics: const BouncingScrollPhysics(),
+              itemCount: transfer.batchItems.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 6),
+              itemBuilder: (ctx, i) {
+                final item = transfer.batchItems[i];
+                final canCancelItem = transfer.isActive &&
+                    (item.status == TransferStatus.pending || item.status == TransferStatus.inProgress);
+
+                Color statusColor = AppColors.textMuted;
+                String statusLabel = 'Upcoming';
+                if (item.status == TransferStatus.inProgress) {
+                  statusColor = AppColors.primary;
+                  statusLabel = 'Transferring';
+                } else if (item.status == TransferStatus.completed) {
+                  statusColor = AppColors.success;
+                  statusLabel = 'Done';
+                } else if (item.status == TransferStatus.cancelled) {
+                  statusColor = AppColors.warning;
+                  statusLabel = 'Skipped';
+                } else if (item.status == TransferStatus.failed) {
+                  statusColor = AppColors.error;
+                  statusLabel = 'Failed';
+                }
+
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: item.status == TransferStatus.inProgress
+                        ? AppColors.primary.withOpacity(0.1)
+                        : AppColors.bgSurface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: item.status == TransferStatus.inProgress
+                          ? AppColors.primary.withOpacity(0.4)
+                          : AppColors.border.withOpacity(0.6),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: statusColor,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.fileName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: item.status == TransferStatus.cancelled
+                                    ? AppColors.textMuted
+                                    : AppColors.textPrimary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                decoration: item.status == TransferStatus.cancelled
+                                    ? TextDecoration.lineThrough
+                                    : null,
+                              ),
+                            ),
+                            Text(
+                              '${item.sizeLabel} • $statusLabel',
+                              style: TextStyle(
+                                color: statusColor,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (canCancelItem)
+                        IconButton(
+                          tooltip: item.status == TransferStatus.inProgress
+                              ? 'Skip current file'
+                              : 'Remove from queue',
+                          icon: const Icon(Icons.close_rounded, size: 17, color: AppColors.error),
+                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                          padding: EdgeInsets.zero,
+                          onPressed: () {
+                            ref.read(transferServiceProvider).skipOrCancelFile(
+                                  batchId: transfer.batchId ?? transfer.id,
+                                  fileIndex: item.index,
+                                  isSender: isSending,
+                                  notifier: ref.read(activeTransfersProvider.notifier),
+                                  transferId: transfer.id,
+                                );
+                          },
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildActiveActions(TransferModel transfer) {
-    return _ActionButton(
-      label: 'Cancel Transfer',
-      iconPath: AppIcons.close,
-      color: AppColors.bgCard,
-      borderColor: AppColors.error.withOpacity(0.3),
-      textColor: AppColors.error,
-      onTap: () {
-        ref.read(activeTransfersProvider.notifier).cancel(transfer.id);
-        context.go('/home');
-      },
+    final isSending = transfer.direction == TransferDirection.sending;
+    final activeItem = transfer.batchItems
+        .where((i) => i.status == TransferStatus.inProgress)
+        .firstOrNull;
+
+    return Column(
+      children: [
+        if (transfer.batchItems.length > 1 && activeItem != null) ...[
+          _ActionButton(
+            label: 'Skip Current File & Continue',
+            iconPath: AppIcons.refresh,
+            color: AppColors.bgCard,
+            borderColor: AppColors.warning.withOpacity(0.45),
+            textColor: AppColors.warning,
+            onTap: () {
+              ref.read(transferServiceProvider).skipOrCancelFile(
+                    batchId: transfer.batchId ?? transfer.id,
+                    fileIndex: activeItem.index,
+                    isSender: isSending,
+                    notifier: ref.read(activeTransfersProvider.notifier),
+                    transferId: transfer.id,
+                  );
+            },
+          ),
+          const SizedBox(height: 10),
+        ],
+        _ActionButton(
+          label: 'Cancel Overall Transfer',
+          iconPath: AppIcons.close,
+          color: AppColors.bgCard,
+          borderColor: AppColors.error.withOpacity(0.35),
+          textColor: AppColors.error,
+          onTap: () {
+            ref.read(transferServiceProvider).cancelBatchTransfer(
+                  batchId: transfer.batchId ?? transfer.id,
+                  isSender: isSending,
+                  notifier: ref.read(activeTransfersProvider.notifier),
+                  transferId: transfer.id,
+                );
+          },
+        ),
+      ],
     );
   }
 

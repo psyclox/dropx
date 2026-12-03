@@ -5,6 +5,8 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/providers/app_providers.dart';
+import '../../core/services/transfer_service.dart';
+import '../../core/models/transfer_model.dart';
 import '../../shared/widgets/svg_icon_widget.dart';
 import '../../shared/widgets/dropx_logo.dart';
 import '../../core/theme/app_icons.dart';
@@ -104,6 +106,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 _buildDesktopHeader(context, profile),
+                                _buildActiveTransferBanner(context),
                                 const SizedBox(height: 28),
                                 _buildActionCardsRow(context, isDesktop: true),
                                 const SizedBox(height: 20),
@@ -132,9 +135,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Widget _buildDesktopSidebar(BuildContext context, UserProfile profile) {
     return Container(
-      width: 250,
+      width: 248,
       decoration: BoxDecoration(
-        color: context.cardColor,
+        color: context.isDarkMode ? AppColors.bgModal : Colors.white,
         border: Border(
           right: BorderSide(color: context.borderColor),
         ),
@@ -148,7 +151,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Row(
               children: [
-                const DropXLogo(size: 34, borderRadius: 9, showGlow: true),
+                const DropXLogo(size: 42, borderRadius: 10, showGlow: false),
                 const SizedBox(width: 12),
                 ShaderMask(
                   shaderCallback: (bounds) => AppColors.primaryGradient.createShader(bounds),
@@ -496,6 +499,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      _buildActiveTransferBanner(context),
                       _buildMobileHeroSection(context),
                       const SizedBox(height: 28),
                       _buildQuickStats(context),
@@ -527,7 +531,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         children: [
           Row(
             children: [
-              const DropXLogo(size: 36, borderRadius: 10, showGlow: true),
+              const DropXLogo(size: 44, borderRadius: 11, showGlow: false),
               const SizedBox(width: 10),
               ShaderMask(
                 shaderCallback: (bounds) => AppColors.primaryGradient.createShader(bounds),
@@ -706,7 +710,109 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  Widget _buildActiveTransferBanner(BuildContext context) {
+    final activeTransfers = ref.watch(activeTransfersProvider);
+    final active = activeTransfers.where((t) => t.isActive).lastOrNull;
+    if (active == null) return const SizedBox.shrink();
+
+    final isSending = active.direction == TransferDirection.sending;
+    final pct = (active.progress * 100).toInt();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 16, bottom: 16),
+      child: InkWell(
+        onTap: () => context.go('/home/transfer/${active.id}'),
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            color: AppColors.primary.withOpacity(0.12),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.primary.withOpacity(0.45)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      value: active.progress > 0 && active.progress < 1 ? active.progress : null,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '${isSending ? 'Sending' : 'Receiving'}: ${active.fileName}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: context.textPrimaryColor,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '$pct% • ${active.speedLabel}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.accent,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Text(
+                      'View',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: active.progress.clamp(0.0, 1.0),
+                  minHeight: 4,
+                  backgroundColor: context.borderColor,
+                  valueColor: const AlwaysStoppedAnimation<Color>(AppColors.primary),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildQuickStats(BuildContext context) {
+    final history = ref.watch(transferHistoryProvider);
+    final sentCount = history.where((e) => e['direction'] == 'sending' && e['status'] == 'completed').length;
+    final receivedCount = history.where((e) => e['direction'] == 'receiving' && e['status'] == 'completed').length;
+    final speeds = history
+        .where((e) => e['status'] == 'completed' && (e['speed'] as num? ?? 0) > 0)
+        .map((e) => (e['speed'] as num).toDouble())
+        .toList();
+    final avgSpeedText = speeds.isEmpty
+        ? 'N/A'
+        : '${(speeds.reduce((a, b) => a + b) / speeds.length).toStringAsFixed(1)} MB/s';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -725,8 +831,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             Expanded(
               child: _StatCard(
                 label: 'Sent',
-                value: '0',
-                unit: 'files',
+                value: '$sentCount',
+                unit: sentCount == 1 ? 'file' : 'files',
                 iconPath: AppIcons.send,
                 color: AppColors.primary,
                 delay: 450,
@@ -736,8 +842,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             Expanded(
               child: _StatCard(
                 label: 'Received',
-                value: '0',
-                unit: 'files',
+                value: '$receivedCount',
+                unit: receivedCount == 1 ? 'file' : 'files',
                 iconPath: AppIcons.receive,
                 color: AppColors.accent,
                 delay: 500,
@@ -747,8 +853,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             Expanded(
               child: _StatCard(
                 label: 'Speed',
-                value: 'N/A',
-                unit: 'avg',
+                value: avgSpeedText,
+                unit: speeds.isEmpty ? 'avg' : '',
                 iconPath: AppIcons.speed,
                 color: AppColors.secondary,
                 delay: 550,
@@ -928,7 +1034,7 @@ class _ActionCardState extends State<_ActionCard> {
         scale: _pressed ? 0.97 : 1.0,
         duration: const Duration(milliseconds: 100),
         child: Container(
-          height: widget.isDesktop ? 120 : 110,
+          constraints: BoxConstraints(minHeight: widget.isDesktop ? 120 : 114),
           decoration: BoxDecoration(
             gradient: widget.gradient,
             borderRadius: BorderRadius.circular(18),
@@ -958,8 +1064,9 @@ class _ActionCardState extends State<_ActionCard> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(14),
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Container(
@@ -977,7 +1084,7 @@ class _ActionCardState extends State<_ActionCard> {
                         ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(height: 10),
                     Text(
                       widget.label,
                       style: const TextStyle(

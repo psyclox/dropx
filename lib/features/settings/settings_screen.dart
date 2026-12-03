@@ -294,9 +294,9 @@ class SettingsScreen extends ConsumerWidget {
             ),
             const SizedBox(height: 24),
             const DropXLogo(
-              size: 56,
-              borderRadius: 16,
-              showGlow: true,
+              size: 68,
+              borderRadius: 18,
+              showGlow: false,
             ),
             const SizedBox(height: 16),
             Text(

@@ -52,28 +52,6 @@ class DropXLogo extends StatelessWidget {
       );
     }
 
-    if (showGlow) {
-      logoImage = Container(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(borderRadius),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.primary.withOpacity(0.35),
-              blurRadius: 24,
-              spreadRadius: 2,
-              offset: const Offset(0, 4),
-            ),
-            BoxShadow(
-              color: AppColors.secondary.withOpacity(0.2),
-              blurRadius: 36,
-              spreadRadius: 4,
-            ),
-          ],
-        ),
-        child: logoImage,
-      );
-    }
-
     if (isHero) {
       return Hero(
         tag: 'dropx_app_logo',

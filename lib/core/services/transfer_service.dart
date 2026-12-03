@@ -8,6 +8,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
 import 'package:path/path.dart' as p;
+import 'package:wakelock_plus/wakelock_plus.dart';
 import '../models/transfer_model.dart';
 import '../models/device_model.dart';
 import 'storage_service.dart';
@@ -52,13 +53,75 @@ class TransferService {
   Function(String)? _onVerifying;
   Function(String, String)? _onComplete;
   Function(String, String)? _onError;
+  Function(String, int, TransferStatus)? _onBatchItemStatus;
+  Function(String, int, String, int)? _onCurrentFileChanged;
+  Function(String)? _onBatchCancelled;
+
+  // Batch & per-file skip/cancel tracking
+  final Set<String> _cancelledBatches = {};
+  final Map<String, Set<int>> _cancelledFileIndices = {};
+  final Map<String, String> _batchToTransferId = {};
+  final Map<String, int> _batchTotalBytes = {};
+  final Map<String, int> _batchCompletedBytes = {};
+  final Map<String, List<TransferQueueItem>> _receiverBatchItems = {};
+  final Map<String, String> _transferToBatchId = {};
+
+  HttpClient? _activeUploadClient;
+  String? _activeUploadBatchId;
+  int? _activeUploadIndex;
+  String? _activeTargetIp;
+
+  /// Skip or cancel a single file in a batch without stopping the rest of the chain
+  Future<void> skipOrCancelFile({
+    required String batchId,
+    required int fileIndex,
+    required bool isSender,
+    ActiveTransfersNotifier? notifier,
+    String? transferId,
+  }) async {
+    _cancelledFileIndices.putIfAbsent(batchId, () => <int>{}).add(fileIndex);
+    if (transferId != null) {
+      notifier?.updateBatchItemStatus(transferId, fileIndex, TransferStatus.cancelled);
+    }
+    if (isSender && _activeUploadBatchId == batchId && _activeUploadIndex == fileIndex) {
+      _activeUploadClient?.close(force: true);
+    }
+  }
+
+  /// Cancel the entire transfer batch on either Sender or Receiver
+  Future<void> cancelBatchTransfer({
+    required String batchId,
+    required bool isSender,
+    ActiveTransfersNotifier? notifier,
+    String? transferId,
+  }) async {
+    _cancelledBatches.add(batchId);
+    if (transferId != null) {
+      notifier?.cancel(transferId);
+    }
+    if (isSender) {
+      _activeUploadClient?.close(force: true);
+      final targetIp = _activeTargetIp;
+      if (targetIp != null && targetIp.isNotEmpty) {
+        try {
+          final c = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+          final req = await c.post(targetIp, kTransferPort, '/transfer/batch/$batchId/cancel');
+          await req.close();
+          c.close(force: true);
+        } catch (_) {}
+      }
+    }
+  }
 
   bool get isRunning => _server != null;
   
   final StreamController<TransferEvent> _eventController = 
       StreamController<TransferEvent>.broadcast();
+  final StreamController<DeviceModel> _pairedDeviceController =
+      StreamController<DeviceModel>.broadcast();
   
   Stream<TransferEvent> get events => _eventController.stream;
+  Stream<DeviceModel> get pairedDevices => _pairedDeviceController.stream;
 
   /// Start HTTP server to receive files (or update listener callbacks if already running)
   Future<void> startServer({
@@ -69,6 +132,9 @@ class TransferService {
     Function(String)? onVerifying,
     required Function(String, String) onComplete,
     required Function(String, String) onError,
+    Function(String, int, TransferStatus)? onBatchItemStatus,
+    Function(String, int, String, int)? onCurrentFileChanged,
+    Function(String)? onBatchCancelled,
   }) async {
     if (deviceName != null) _serverDeviceName = deviceName;
     if (deviceId != null) _serverDeviceId = deviceId;
@@ -77,6 +143,9 @@ class TransferService {
     _onVerifying = onVerifying;
     _onComplete = onComplete;
     _onError = onError;
+    _onBatchItemStatus = onBatchItemStatus;
+    _onCurrentFileChanged = onCurrentFileChanged;
+    _onBatchCancelled = onBatchCancelled;
 
     // If server is already running, avoid port collisions and keep socket open
     if (_server != null) return;
@@ -98,12 +167,36 @@ class TransferService {
       );
     });
 
-    // Client registration endpoint
+    // Client registration / QR pairing endpoint
     router.post('/announce', (Request req) async {
       try {
         final body = await req.readAsString();
-        jsonDecode(body);
-        return Response.ok(jsonEncode({'status': 'acknowledged'}));
+        final data = jsonDecode(body) as Map<String, dynamic>;
+        final connInfo = req.context['shelf.io.connection_info'] as HttpConnectionInfo?;
+        final remoteIp = connInfo?.remoteAddress.address;
+        final bodyIp = (data['ip'] as String?)?.trim();
+        // Prefer actual TCP peer address if available so cellular IPs in body never break local routing
+        final ip = (remoteIp != null && remoteIp.isNotEmpty && remoteIp != '127.0.0.1')
+            ? remoteIp
+            : bodyIp;
+        final remoteId = data['deviceId'] as String?;
+        if (ip != null && ip.isNotEmpty && remoteId != _serverDeviceId) {
+          _pairedDeviceController.add(DeviceModel(
+            id: remoteId ?? ip,
+            name: data['deviceName'] as String? ?? 'DropX Device',
+            ip: ip,
+            platform: data['platform'] as String? ?? 'Device',
+            lastSeen: DateTime.now(),
+          ));
+        }
+        return Response.ok(
+          jsonEncode({
+            'status': 'acknowledged',
+            'deviceId': _serverDeviceId,
+            'deviceName': _serverDeviceName,
+          }),
+          headers: {'Content-Type': 'application/json'},
+        );
       } catch (_) {
         return Response.ok('{}');
       }
@@ -173,38 +266,147 @@ class TransferService {
       return Response.ok(html, headers: {'Content-Type': 'text/html; charset=utf-8'});
     });
     
-    // File info endpoint (metadata)
+    // Batch overall cancel endpoint (called when sender cancels entire batch)
+    router.post('/transfer/batch/<batchId>/cancel', (Request req, String batchId) async {
+      _cancelledBatches.add(batchId);
+      final tid = _batchToTransferId[batchId];
+      if (tid != null) {
+        _onBatchCancelled?.call(tid);
+      }
+      return Response.ok(
+        jsonEncode({'cancelled': true}),
+        headers: {'Content-Type': 'application/json'},
+      );
+    });
+
+    // File info endpoint (metadata + batch manifest + storage capacity check)
     router.post('/transfer/init', (Request req) async {
       try {
         final body = await req.readAsString();
         final data = jsonDecode(body) as Map<String, dynamic>;
-        
-        final transferId = _uuid.v4();
+        final fileName = data['fileName'] as String;
+        final fileSize = (data['fileSize'] as num).toInt();
+        final batchId = data['batchId'] as String?;
+        final fileIndex = (data['fileIndex'] as num?)?.toInt() ?? 0;
+        final rawBatchFiles = data['batchFiles'] as List<dynamic>?;
+
+        if (batchId != null && _cancelledBatches.contains(batchId)) {
+          return Response(
+            410,
+            body: jsonEncode({
+              'accepted': false,
+              'error': 'batch_cancelled',
+              'message': 'Transfer cancelled by receiver',
+            }),
+            headers: {'Content-Type': 'application/json'},
+          );
+        }
+
+        if (batchId != null && (_cancelledFileIndices[batchId]?.contains(fileIndex) ?? false)) {
+          return Response(
+            499,
+            body: jsonEncode({
+              'accepted': false,
+              'error': 'skipped_by_receiver',
+              'message': 'File skipped by receiver',
+            }),
+            headers: {'Content-Type': 'application/json'},
+          );
+        }
+
+        final bool isExistingBatch = batchId != null && _batchToTransferId.containsKey(batchId);
+        final transferId = isExistingBatch ? _batchToTransferId[batchId]! : _uuid.v4();
+
+        List<TransferQueueItem> batchItems = [];
+        int totalBatchBytes = fileSize;
+        if (rawBatchFiles != null && rawBatchFiles.isNotEmpty) {
+          totalBatchBytes = 0;
+          for (final item in rawBatchFiles) {
+            final m = item as Map<String, dynamic>;
+            final idx = (m['index'] as num?)?.toInt() ?? 0;
+            final sz = (m['fileSize'] as num?)?.toInt() ?? 0;
+            totalBatchBytes += sz;
+            batchItems.add(TransferQueueItem(
+              index: idx,
+              fileName: m['fileName'] as String? ?? '',
+              fileSize: sz,
+              status: idx == fileIndex ? TransferStatus.inProgress : TransferStatus.pending,
+            ));
+          }
+        }
+
+        if (batchId != null && !isExistingBatch) {
+          _batchToTransferId[batchId] = transferId;
+          _transferToBatchId[transferId] = batchId;
+          _batchTotalBytes[batchId] = totalBatchBytes > 0 ? totalBatchBytes : fileSize;
+          _batchCompletedBytes[batchId] = 0;
+          _receiverBatchItems[batchId] = batchItems;
+        }
+
         final model = TransferModel(
           id: transferId,
-          fileName: data['fileName'] as String,
-          fileSize: data['fileSize'] as int,
+          fileName: fileName,
+          fileSize: totalBatchBytes > 0 ? totalBatchBytes : fileSize,
           mimeType: data['mimeType'] as String? ?? 'application/octet-stream',
           checksum: data['checksum'] as String?,
           senderName: data['senderName'] as String? ?? 'Unknown',
-          status: TransferStatus.pending,
+          status: TransferStatus.inProgress,
           createdAt: DateTime.now(),
           direction: TransferDirection.receiving,
+          batchId: batchId,
+          batchItems: batchItems,
         );
+
+        // Verify receiving device has enough free storage space
+        final downloadsDir = await _getDownloadPath();
+        final availableBytes = await StorageService.getAvailableStorageBytes(downloadsDir);
+        const safetyMarginBytes = 5 * 1024 * 1024; // 5 MB safety buffer
+        if (availableBytes >= 0 && fileSize > 0 && (fileSize + safetyMarginBytes) > availableBytes) {
+          final msg =
+              'Not enough storage space on receiving device (Need ${StorageService.formatBytes(fileSize)}, Available ${StorageService.formatBytes(availableBytes)})';
+          if (!isExistingBatch) {
+            _onTransferStarted?.call(model);
+          }
+          _onError?.call(transferId, msg);
+          return Response(
+            507,
+            body: jsonEncode({
+              'accepted': false,
+              'error': 'insufficient_storage',
+              'message': msg,
+            }),
+            headers: {'Content-Type': 'application/json'},
+          );
+        }
         
-        _onTransferStarted?.call(model);
+        try {
+          if (!isExistingBatch) {
+            _onTransferStarted?.call(model);
+          } else {
+            _onCurrentFileChanged?.call(transferId, fileIndex, fileName, _batchTotalBytes[batchId] ?? fileSize);
+            _onBatchItemStatus?.call(transferId, fileIndex, TransferStatus.inProgress);
+          }
+        } catch (_) {}
         
         return Response.ok(
           jsonEncode({'transferId': transferId, 'accepted': true}),
           headers: {'Content-Type': 'application/json'},
         );
       } catch (e) {
-        return Response.internalServerError(body: e.toString());
+        return Response.internalServerError(
+          body: jsonEncode({'accepted': false, 'message': e.toString()}),
+          headers: {'Content-Type': 'application/json'},
+        );
       }
     });
     
-    // File upload endpoint
+    // File upload endpoint (high-speed buffered disk write + throttled UI progress)
     router.post('/transfer/<transferId>/upload', (Request req, String transferId) async {
+      IOSink? sink;
+      File? file;
+      final batchId = req.headers['x-batch-id'] ?? _transferToBatchId[transferId];
+      final fileIndex = int.tryParse(req.headers['x-file-index'] ?? '0') ?? 0;
+
       try {
         final downloadsDir = await _getDownloadPath();
         final fileName = req.headers['x-file-name'] ?? 'received_file';
@@ -212,57 +414,130 @@ class TransferService {
         final checksum = req.headers['x-checksum'];
         
         final filePath = p.join(downloadsDir, fileName);
-        final file = File(filePath);
+        file = File(filePath);
         await file.parent.create(recursive: true);
         
-        final sink = file.openWrite();
+        final activeSink = file.openWrite();
+        sink = activeSink;
         int bytesReceived = 0;
+        int lastProgressMs = 0;
+        const int progressIntervalMs = 200; // Smooth ~5 UI updates/sec
+        final int priorBatchBytes = batchId != null ? (_batchCompletedBytes[batchId] ?? 0) : 0;
+        final int totalBatchSize = batchId != null ? (_batchTotalBytes[batchId] ?? fileSize) : fileSize;
         
         await for (final chunk in req.read()) {
-          sink.add(chunk);
+          if (batchId != null && _cancelledBatches.contains(batchId)) {
+            await activeSink.close();
+            sink = null;
+            if (await file.exists()) await file.delete();
+            _onBatchCancelled?.call(transferId);
+            return Response(
+              410,
+              body: jsonEncode({'error': 'batch_cancelled', 'message': 'Transfer cancelled by receiver'}),
+              headers: {'Content-Type': 'application/json'},
+            );
+          }
+
+          if (batchId != null && (_cancelledFileIndices[batchId]?.contains(fileIndex) ?? false)) {
+            await activeSink.close();
+            sink = null;
+            if (await file.exists()) await file.delete();
+            _onBatchItemStatus?.call(transferId, fileIndex, TransferStatus.cancelled);
+            return Response(
+              499,
+              body: jsonEncode({'error': 'skipped_by_receiver', 'message': 'File skipped by receiver'}),
+              headers: {'Content-Type': 'application/json'},
+            );
+          }
+
+          activeSink.add(chunk);
           bytesReceived += chunk.length;
-          _onProgress?.call(transferId, bytesReceived, fileSize);
+
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (nowMs - lastProgressMs >= progressIntervalMs ||
+              (fileSize > 0 && bytesReceived >= fileSize)) {
+            lastProgressMs = nowMs;
+            _onProgress?.call(transferId, priorBatchBytes + bytesReceived, totalBatchSize > 0 ? totalBatchSize : fileSize);
+          }
         }
         
-        await sink.close();
+        await activeSink.flush();
+        await activeSink.close();
+        sink = null;
 
-        // 1. Enter verifying phase
-        _onVerifying?.call(transferId);
-        
-        // 2. Verify checksum if provided
+        // Verify checksum if provided
         if (checksum != null && checksum.isNotEmpty) {
           final calculatedHash = (await sha256.bind(file.openRead()).first).toString();
           if (calculatedHash != checksum) {
             await file.delete();
+            _onBatchItemStatus?.call(transferId, fileIndex, TransferStatus.failed);
             _onError?.call(transferId, 'Checksum mismatch - file corrupted');
             return Response.internalServerError(body: 'Checksum mismatch');
           }
         }
         
-        // Smooth verification transition so user sees integrity verified
-        await Future.delayed(const Duration(milliseconds: 300));
         await NetworkCheckService.scanMediaFile(filePath);
-        _onComplete?.call(transferId, filePath);
+
+        if (batchId != null) {
+          _batchCompletedBytes[batchId] = priorBatchBytes + fileSize;
+          final items = _receiverBatchItems[batchId];
+          if (items != null && fileIndex < items.length) {
+            items[fileIndex] = items[fileIndex].copyWith(status: TransferStatus.completed);
+          }
+          _onBatchItemStatus?.call(transferId, fileIndex, TransferStatus.completed);
+
+          final bool hasMorePending = items != null &&
+              items.any((it) =>
+                  it.index > fileIndex &&
+                  !(_cancelledFileIndices[batchId]?.contains(it.index) ?? false));
+          if (!hasMorePending) {
+            _onVerifying?.call(transferId);
+            _onComplete?.call(transferId, filePath);
+          }
+        } else {
+          _onVerifying?.call(transferId);
+          _onComplete?.call(transferId, filePath);
+        }
+
         return Response.ok(jsonEncode({'success': true, 'savedPath': filePath}));
+      } on FileSystemException catch (e) {
+        try { await sink?.close(); } catch (_) {}
+        try { if (file != null && await file.exists()) await file.delete(); } catch (_) {}
+        final code = e.osError?.errorCode;
+        // 28 = ENOSPC (Linux/Android), 112 = ERROR_DISK_FULL (Windows)
+        if (code == 28 || code == 112) {
+          const msg = 'Not enough storage space on receiving device!';
+          _onError?.call(transferId, msg);
+          return Response(
+            507,
+            body: jsonEncode({'error': 'insufficient_storage', 'message': msg}),
+            headers: {'Content-Type': 'application/json'},
+          );
+        }
+        _onError?.call(transferId, e.toString());
+        return Response.internalServerError(body: e.toString());
       } catch (e) {
+        try { await sink?.close(); } catch (_) {}
         _onError?.call(transferId, e.toString());
         return Response.internalServerError(body: e.toString());
       }
     });
 
-    final handler = Pipeline()
-        .addMiddleware(logRequests())
-        .addHandler(router.call);
+    final handler = const Pipeline().addHandler(router.call);
 
     _server = await shelf_io.serve(handler, InternetAddress.anyIPv4, kTransferPort);
   }
 
-  /// Send a file to target device
-  Future<void> sendFile({
+  /// Send a single file to target device.
+  /// Returns 'completed', 'skipped', 'batch_cancelled', or 'error'.
+  Future<String> sendFile({
     required String filePath,
     required String targetIp,
     required String senderName,
     required TransferModel model,
+    String? batchId,
+    int fileIndex = 0,
+    List<Map<String, dynamic>>? batchFiles,
     required Function(int, int) onProgress,
     Function()? onVerifying,
     required Function(String) onComplete,
@@ -271,18 +546,18 @@ class TransferService {
     final file = File(filePath);
     if (!await file.exists()) {
       onError('File not found: $filePath');
-      return;
+      return 'error';
     }
 
     if (targetIp.trim().isEmpty || targetIp == 'My Device' || targetIp == 'Target Device') {
       onError('Target device IP is invalid. Please select or scan a receiver.');
-      return;
+      return 'error';
     }
     
     final fileSize = await file.length();
-    // For files under 50MB, precalculate checksum for end-to-end verification
+    // For files under 20MB, precalculate checksum for end-to-end verification
     String checksum = '';
-    if (fileSize > 0 && fileSize < 50 * 1024 * 1024) {
+    if (fileSize > 0 && fileSize < 20 * 1024 * 1024) {
       try {
         final digest = await sha256.bind(file.openRead()).first;
         checksum = digest.toString();
@@ -290,8 +565,17 @@ class TransferService {
     }
     final fileName = p.basename(filePath);
     
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
-    
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..idleTimeout = const Duration(minutes: 10);
+
+    _activeUploadClient = client;
+    _activeUploadBatchId = batchId;
+    _activeUploadIndex = fileIndex;
+    _activeTargetIp = targetIp;
+
+    int bytesSent = 0;
+
     try {
       // 1. Handshake & Transfer Init
       final initReq = await client.post(targetIp, kTransferPort, '/transfer/init');
@@ -302,119 +586,228 @@ class TransferService {
         'mimeType': _getMimeType(fileName),
         'checksum': checksum,
         'senderName': senderName,
+        if (batchId != null) 'batchId': batchId,
+        'fileIndex': fileIndex,
+        if (batchFiles != null) 'batchFiles': batchFiles,
       }));
       
       final initRes = await initReq.close();
       final initBody = await initRes.transform(utf8.decoder).join();
       final initData = jsonDecode(initBody) as Map<String, dynamic>;
+
+      if (initRes.statusCode == 410 || initData['error'] == 'batch_cancelled') {
+        return 'batch_cancelled';
+      }
+
+      if (initRes.statusCode == 499 || initData['error'] == 'skipped_by_receiver') {
+        return 'skipped';
+      }
+
+      if (initRes.statusCode == 507 || initData['error'] == 'insufficient_storage') {
+        onError(initData['message'] as String? ?? 'Not enough storage space on receiving device!');
+        return 'error';
+      }
       
       if (initData['accepted'] != true) {
-        onError('Transfer rejected by receiver');
-        return;
+        onError(initData['message'] as String? ?? 'Transfer rejected by receiver');
+        return 'error';
       }
       
       final transferId = initData['transferId'] as String;
       
-      // 2. Upload file directly via Stream (zero memory buffering)
+      // 2. Upload file via backpressure-aware addStream (zero RAM bloat, steady throughput)
       final uploadReq = await client.post(targetIp, kTransferPort, '/transfer/$transferId/upload');
       uploadReq.headers.set('x-file-name', fileName);
       uploadReq.headers.set('x-file-size', fileSize.toString());
       uploadReq.headers.set('x-checksum', checksum);
+      if (batchId != null) uploadReq.headers.set('x-batch-id', batchId);
+      uploadReq.headers.set('x-file-index', fileIndex.toString());
       uploadReq.headers.contentType = ContentType.binary;
       uploadReq.contentLength = fileSize;
+      uploadReq.bufferOutput = false;
       
-      int bytesSent = 0;
-      await for (final chunk in file.openRead()) {
-        uploadReq.add(chunk);
-        bytesSent += chunk.length;
-        onProgress(bytesSent, fileSize);
-      }
+      int lastProgressMs = 0;
+      const int progressIntervalMs = 200;
+
+      final trackedStream = file.openRead().transform(
+        StreamTransformer<List<int>, List<int>>.fromHandlers(
+          handleData: (chunk, sink) {
+            sink.add(chunk);
+            bytesSent += chunk.length;
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            if (nowMs - lastProgressMs >= progressIntervalMs ||
+                (fileSize > 0 && bytesSent >= fileSize)) {
+              lastProgressMs = nowMs;
+              onProgress(bytesSent, fileSize);
+            }
+          },
+        ),
+      );
+
+      await uploadReq.addStream(trackedStream);
       
       final uploadRes = await uploadReq.close();
       if (uploadRes.statusCode == 200) {
-        // 3. Verifying phase
         onVerifying?.call();
-        await Future.delayed(const Duration(milliseconds: 300));
+        await Future.delayed(const Duration(milliseconds: 150));
         onComplete(transferId);
+        return 'completed';
+      } else if (uploadRes.statusCode == 410) {
+        return 'batch_cancelled';
+      } else if (uploadRes.statusCode == 499) {
+        return 'skipped';
+      } else if (uploadRes.statusCode == 507) {
+        onError('Not enough storage space on receiving device!');
+        return 'error';
       } else {
         onError('Upload rejected by receiver (HTTP ${uploadRes.statusCode})');
+        return 'error';
       }
     } catch (e) {
+      if (batchId != null && _cancelledBatches.contains(batchId)) {
+        return 'batch_cancelled';
+      }
+      if (batchId != null && (_cancelledFileIndices[batchId]?.contains(fileIndex) ?? false)) {
+        return 'skipped';
+      }
       if (e is SocketException) {
-        onError('Cannot connect to receiver at $targetIp:$kTransferPort. Ensure both devices are on the same Wi-Fi or Hotspot and the receiver is on the Receive screen.');
+        if (bytesSent > 0) {
+          final pct = fileSize > 0 ? ((bytesSent / fileSize) * 100).toStringAsFixed(0) : '0';
+          onError('Connection dropped at $pct%: ${e.message}');
+        } else {
+          onError('Cannot connect to receiver at $targetIp:$kTransferPort. Ensure both devices are on the same Wi-Fi or Hotspot and the receiver is on the Receive screen.');
+        }
       } else {
         onError('Transfer failed: $e');
       }
+      return 'error';
     } finally {
-      client.close();
+      if (_activeUploadClient == client) {
+        _activeUploadClient = null;
+        _activeUploadBatchId = null;
+        _activeUploadIndex = null;
+      }
+      client.close(force: true);
     }
   }
   
-  /// Send multiple files with aggregate batch progress
+  /// Send multiple files with aggregate batch progress, per-file skip, and overall cancel
   Future<void> sendFiles({
     required List<String> filePaths,
     required String targetIp,
     required String senderName,
+    String? batchId,
+    Function(int index, String fileName, int fileSize)? onCurrentFileChanged,
+    Function(int index, TransferStatus status)? onBatchItemStatus,
+    Function()? onBatchCancelled,
     required Function(String, int, int) onFileProgress,
     Function(String)? onFileVerifying,
     required Function(String) onFileComplete,
     required Function(String, String) onFileError,
     required Function() onAllComplete,
   }) async {
-    int totalBatchBytes = 0;
-    for (final fp in filePaths) {
-      final f = File(fp);
-      if (await f.exists()) {
-        totalBatchBytes += await f.length();
+    final effectiveBatchId = batchId ?? _uuid.v4();
+    try {
+      await WakelockPlus.enable();
+    } catch (_) {}
+
+    try {
+      int totalBatchBytes = 0;
+      final List<Map<String, dynamic>> batchManifest = [];
+      for (int i = 0; i < filePaths.length; i++) {
+        final fp = filePaths[i];
+        final f = File(fp);
+        final sz = await f.exists() ? await f.length() : 0;
+        totalBatchBytes += sz;
+        batchManifest.add({
+          'index': i,
+          'fileName': p.basename(fp),
+          'fileSize': sz,
+        });
       }
-    }
 
-    int accumulatedBytes = 0;
-    bool hasFailed = false;
+      int accumulatedBytes = 0;
+      bool hasFailed = false;
+      bool wasBatchCancelled = false;
 
-    for (int i = 0; i < filePaths.length; i++) {
-      final filePath = filePaths[i];
-      final fileName = p.basename(filePath);
-      final file = File(filePath);
-      final fileSize = await file.exists() ? await file.length() : 0;
-      
-      final model = TransferModel(
-        id: const Uuid().v4(),
-        fileName: fileName,
-        fileSize: fileSize,
-        mimeType: _getMimeType(fileName),
-        senderName: senderName,
-        status: TransferStatus.inProgress,
-        createdAt: DateTime.now(),
-        direction: TransferDirection.sending,
-        filePath: filePath,
-      );
-      
-      await sendFile(
-        filePath: filePath,
-        targetIp: targetIp,
-        senderName: senderName,
-        model: model,
-        onProgress: (sent, total) {
-          final currentBatchSent = accumulatedBytes + sent;
-          onFileProgress(fileName, currentBatchSent, totalBatchBytes > 0 ? totalBatchBytes : total);
-        },
-        onVerifying: () => onFileVerifying?.call(fileName),
-        onComplete: (id) {
+      for (int i = 0; i < filePaths.length; i++) {
+        if (_cancelledBatches.contains(effectiveBatchId)) {
+          wasBatchCancelled = true;
+          break;
+        }
+        if (_cancelledFileIndices[effectiveBatchId]?.contains(i) ?? false) {
+          onBatchItemStatus?.call(i, TransferStatus.cancelled);
+          accumulatedBytes += (batchManifest[i]['fileSize'] as int);
+          continue;
+        }
+
+        final filePath = filePaths[i];
+        final fileName = p.basename(filePath);
+        final fileSize = batchManifest[i]['fileSize'] as int;
+
+        onCurrentFileChanged?.call(i, fileName, totalBatchBytes > 0 ? totalBatchBytes : fileSize);
+        onBatchItemStatus?.call(i, TransferStatus.inProgress);
+
+        final model = TransferModel(
+          id: const Uuid().v4(),
+          fileName: fileName,
+          fileSize: fileSize,
+          mimeType: _getMimeType(fileName),
+          senderName: senderName,
+          status: TransferStatus.inProgress,
+          createdAt: DateTime.now(),
+          direction: TransferDirection.sending,
+          filePath: filePath,
+          batchId: effectiveBatchId,
+        );
+
+        final result = await sendFile(
+          filePath: filePath,
+          targetIp: targetIp,
+          senderName: senderName,
+          model: model,
+          batchId: effectiveBatchId,
+          fileIndex: i,
+          batchFiles: i == 0 ? batchManifest : null,
+          onProgress: (sent, total) {
+            final currentBatchSent = accumulatedBytes + sent;
+            onFileProgress(fileName, currentBatchSent, totalBatchBytes > 0 ? totalBatchBytes : total);
+          },
+          onVerifying: () => onFileVerifying?.call(fileName),
+          onComplete: (id) {
+            accumulatedBytes += fileSize;
+            onBatchItemStatus?.call(i, TransferStatus.completed);
+            onFileComplete(fileName);
+          },
+          onError: (err) {
+            hasFailed = true;
+            onBatchItemStatus?.call(i, TransferStatus.failed);
+            onFileError(fileName, err);
+          },
+        );
+
+        if (result == 'batch_cancelled') {
+          wasBatchCancelled = true;
+          break;
+        } else if (result == 'skipped') {
           accumulatedBytes += fileSize;
-          onFileComplete(fileName);
-        },
-        onError: (err) {
+          onBatchItemStatus?.call(i, TransferStatus.cancelled);
+          continue;
+        } else if (result == 'error') {
           hasFailed = true;
-          onFileError(fileName, err);
-        },
-      );
+          break;
+        }
+      }
 
-      if (hasFailed) break;
-    }
-
-    if (!hasFailed) {
-      onAllComplete();
+      if (wasBatchCancelled) {
+        onBatchCancelled?.call();
+      } else if (!hasFailed) {
+        onAllComplete();
+      }
+    } finally {
+      try {
+        await WakelockPlus.disable();
+      } catch (_) {}
     }
   }
 
@@ -450,6 +843,7 @@ class TransferService {
   void dispose() {
     stopServer();
     _eventController.close();
+    _pairedDeviceController.close();
   }
 }
 
@@ -545,45 +939,93 @@ class DiscoveryService {
   }
 
   HttpClient? _probeClient;
+  bool _isProbing = false;
 
-  /// Probe default gateway and common hotspot IP ranges directly over HTTP
+  /// Probe default gateway, ARP neighbors, and local /24 subnets over HTTP
   Future<void> probeGatewayAndSubnet() async {
-    final targets = <String>{};
+    if (_isProbing) return;
+    _isProbing = true;
+    try {
+      final priorityTargets = <String>{};
 
-    // 1. The Wi-Fi / Hotspot DHCP Gateway IP
-    final gw = await NetworkCheckService.getGatewayIp();
-    if (gw != null && gw.isNotEmpty) {
-      targets.add(gw);
-    }
+      // 1. The Wi-Fi / Hotspot DHCP Gateway IP
+      final gw = await NetworkCheckService.getGatewayIp();
+      if (gw != null && gw.isNotEmpty) {
+        priorityTargets.add(gw);
+      }
 
-    // 2. Standard Mobile Hotspot Host IPs across Android, Windows, and iOS
-    targets.add('192.168.43.1');  // Standard Android Hotspot Host
-    targets.add('192.168.137.1'); // Windows PC Mobile Hotspot Host
-    targets.add('192.168.49.1');  // Wi-Fi Direct Host
-    targets.add('192.168.50.1');  // MIUI / HyperOS Hotspot Host
-    targets.add('172.20.10.1');   // iOS Hotspot Host
+      // 2. OS ARP neighbor table (exact connected hotspot clients & routers)
+      final arpIps = await NetworkCheckService.getArpNeighborIps();
+      priorityTargets.addAll(arpIps);
 
-    // 3. Subnet neighbors (.1 and immediate connected client pool)
-    final myIp = await NetworkCheckService.getValidLocalIp();
-    if (myIp != null) {
-      final parts = myIp.split('.');
-      if (parts.length == 4) {
-        final prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-        targets.add('$prefix.1');
-        final lastOctet = int.tryParse(parts[3]) ?? 0;
-        if (lastOctet == 1) {
-          // If this device is the AP host, probe immediate connected clients (.2 to .10)
-          for (int i = 2; i <= 10; i++) {
-            targets.add('$prefix.$i');
+      // 3. Standard Mobile Hotspot Host IPs across Android, Windows, and iOS
+      priorityTargets.add('192.168.43.1');  // Standard Android Hotspot Host
+      priorityTargets.add('192.168.137.1'); // Windows PC Mobile Hotspot Host
+      priorityTargets.add('192.168.49.1');  // Wi-Fi Direct Host
+      priorityTargets.add('192.168.50.1');  // MIUI / HyperOS Hotspot Host
+      priorityTargets.add('172.20.10.1');   // iOS Hotspot Host
+
+      // 4. All active local interface gateways (.1)
+      final localIps = await NetworkCheckService.getAllLocalIps();
+      for (final ip in localIps) {
+        final parts = ip.split('.');
+        if (parts.length == 4) {
+          priorityTargets.add('${parts[0]}.${parts[1]}.${parts[2]}.1');
+        }
+      }
+
+      _probeClient ??= HttpClient()..connectionTimeout = const Duration(milliseconds: 1200);
+      final priorityFutures = <Future<void>>[];
+      for (final ip in priorityTargets) {
+        if (localIps.contains(ip)) continue;
+        priorityFutures.add(_probeIp(_probeClient!, ip));
+      }
+      await Future.wait(priorityFutures);
+
+      // 5. Fast parallel /24 subnet sweep across active 192.168.x.x interfaces (and primary IP)
+      final sweepPrefixes = <String>{};
+      final primaryIp = await NetworkCheckService.getValidLocalIp();
+      if (primaryIp != null) {
+        final parts = primaryIp.split('.');
+        if (parts.length == 4) {
+          sweepPrefixes.add('${parts[0]}.${parts[1]}.${parts[2]}');
+        }
+      }
+      for (final ip in localIps) {
+        if (ip.startsWith('192.168.')) {
+          final parts = ip.split('.');
+          if (parts.length == 4) {
+            sweepPrefixes.add('${parts[0]}.${parts[1]}.${parts[2]}');
           }
         }
       }
-    }
 
-    _probeClient ??= HttpClient()..connectionTimeout = const Duration(milliseconds: 2000);
-    for (final ip in targets) {
-      if (ip == myIp) continue;
-      _probeIp(_probeClient!, ip);
+      if (sweepPrefixes.isNotEmpty) {
+        final sweepIps = <String>[];
+        for (final prefix in sweepPrefixes) {
+          for (int i = 2; i <= 254; i++) {
+            final candidate = '$prefix.$i';
+            if (!localIps.contains(candidate) && !priorityTargets.contains(candidate)) {
+              sweepIps.add(candidate);
+            }
+          }
+        }
+
+        final sweepClient = HttpClient()..connectionTimeout = const Duration(milliseconds: 450);
+        try {
+          const batchSize = 45;
+          for (int i = 0; i < sweepIps.length; i += batchSize) {
+            if (_probeClient == null && _socket == null) break; // stopped
+            final end = (i + batchSize < sweepIps.length) ? i + batchSize : sweepIps.length;
+            final batch = sweepIps.sublist(i, end);
+            await Future.wait(batch.map((ip) => _probeIp(sweepClient, ip)));
+          }
+        } finally {
+          sweepClient.close(force: true);
+        }
+      }
+    } finally {
+      _isProbing = false;
     }
   }
 
@@ -669,11 +1111,17 @@ class DiscoveryService {
 
 class ActiveTransfersNotifier extends StateNotifier<List<TransferModel>> {
   ActiveTransfersNotifier() : super([]);
-  DateTime? _lastProgressTime;
-  int _lastBytes = 0;
+  final Map<String, DateTime> _lastProgressTime = {};
+  final Map<String, int> _lastBytes = {};
 
   void add(TransferModel transfer) {
+    _lastProgressTime[transfer.id] = DateTime.now();
+    _lastBytes[transfer.id] = 0;
     state = [...state, transfer];
+  }
+
+  TransferModel? getById(String id) {
+    return state.where((t) => t.id == id).firstOrNull;
   }
 
   void update(String id, TransferModel updated) {
@@ -684,20 +1132,27 @@ class ActiveTransfersNotifier extends StateNotifier<List<TransferModel>> {
     final progress = totalBytes > 0 ? (bytesTransferred / totalBytes).clamp(0.0, 1.0) : 0.0;
     
     final now = DateTime.now();
-    double currentSpeed = 0.0;
-    if (_lastProgressTime != null) {
-      final elapsedMs = now.difference(_lastProgressTime!).inMilliseconds;
-      if (elapsedMs >= 200) {
-        final deltaBytes = bytesTransferred - _lastBytes;
+    double? smoothedSpeed;
+    final prevTime = _lastProgressTime[id];
+    final prevBytes = _lastBytes[id] ?? 0;
+
+    if (prevTime != null) {
+      final elapsedMs = now.difference(prevTime).inMilliseconds;
+      if (elapsedMs >= 900) {
+        final deltaBytes = bytesTransferred - prevBytes;
         if (deltaBytes > 0) {
-          currentSpeed = (deltaBytes / (elapsedMs / 1000.0)) / (1024 * 1024);
+          final instantSpeed = (deltaBytes / (elapsedMs / 1000.0)) / (1024 * 1024);
+          final existing = state.where((t) => t.id == id).firstOrNull;
+          final prevSpeed = existing?.speed ?? 0.0;
+          // Exponential moving average (80% history, 20% latest) for steady speed stability
+          smoothedSpeed = prevSpeed > 0 ? (prevSpeed * 0.8 + instantSpeed * 0.2) : instantSpeed;
         }
-        _lastProgressTime = now;
-        _lastBytes = bytesTransferred;
+        _lastProgressTime[id] = now;
+        _lastBytes[id] = bytesTransferred;
       }
     } else {
-      _lastProgressTime = now;
-      _lastBytes = bytesTransferred;
+      _lastProgressTime[id] = now;
+      _lastBytes[id] = bytesTransferred;
     }
 
     state = state.map((t) {
@@ -705,9 +1160,43 @@ class ActiveTransfersNotifier extends StateNotifier<List<TransferModel>> {
         return t.copyWith(
           progress: progress,
           bytesTransferred: bytesTransferred,
-          speed: currentSpeed > 0 ? currentSpeed : t.speed,
+          speed: smoothedSpeed ?? t.speed,
           status: TransferStatus.inProgress,
         );
+      }
+      return t;
+    }).toList();
+  }
+
+  void updateCurrentFile(String id, int index, String fileName, int totalBytes) {
+    state = state.map((t) {
+      if (t.id == id) {
+        final updatedItems = t.batchItems.map((item) {
+          if (item.index == index) {
+            return item.copyWith(status: TransferStatus.inProgress);
+          }
+          return item;
+        }).toList();
+        return t.copyWith(
+          fileName: fileName,
+          fileSize: totalBytes > 0 ? totalBytes : t.fileSize,
+          batchItems: updatedItems,
+        );
+      }
+      return t;
+    }).toList();
+  }
+
+  void updateBatchItemStatus(String id, int index, TransferStatus status) {
+    state = state.map((t) {
+      if (t.id == id) {
+        final updatedItems = t.batchItems.map((item) {
+          if (item.index == index) {
+            return item.copyWith(status: status);
+          }
+          return item;
+        }).toList();
+        return t.copyWith(batchItems: updatedItems);
       }
       return t;
     }).toList();
@@ -755,7 +1244,17 @@ class ActiveTransfersNotifier extends StateNotifier<List<TransferModel>> {
   void cancel(String id) {
     state = state.map((t) {
       if (t.id == id) {
-        return t.copyWith(status: TransferStatus.cancelled);
+        final updatedItems = t.batchItems.map((item) {
+          if (item.status == TransferStatus.pending || item.status == TransferStatus.inProgress) {
+            return item.copyWith(status: TransferStatus.cancelled);
+          }
+          return item;
+        }).toList();
+        return t.copyWith(
+          status: TransferStatus.cancelled,
+          batchItems: updatedItems,
+          completedAt: DateTime.now(),
+        );
       }
       return t;
     }).toList();

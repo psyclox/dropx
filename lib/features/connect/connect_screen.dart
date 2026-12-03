@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import 'package:path/path.dart' as p;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_icons.dart';
 import '../../shared/widgets/svg_icon_widget.dart';
@@ -203,24 +204,24 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
             ),
           ),
           
-          // Scan QR button
+          // Show QR button (available on both Windows & Mobile)
           GestureDetector(
-            onTap: () => _showQrScanner(context),
+            onTap: () => _showMyQrSheet(context),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: context.cardColor,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: context.borderColor),
               ),
-              child: Row(
+              child: const Row(
                 children: [
-                  SvgIconWidget(svgPath: AppIcons.scan, size: 16, color: AppColors.primary),
-                  const SizedBox(width: 6),
-                  const Text(
-                    'Scan QR',
+                  Icon(Icons.qr_code_2_rounded, size: 16, color: AppColors.accent),
+                  SizedBox(width: 5),
+                  Text(
+                    'Show QR',
                     style: TextStyle(
-                      color: AppColors.primary,
+                      color: AppColors.accent,
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
                     ),
@@ -229,6 +230,35 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
               ),
             ),
           ),
+          if (!(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) ...[
+            const SizedBox(width: 8),
+            // Scan QR button (Mobile)
+            GestureDetector(
+              onTap: () => _showQrScanner(context),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: context.cardColor,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: context.borderColor),
+                ),
+                child: Row(
+                  children: [
+                    SvgIconWidget(svgPath: AppIcons.scan, size: 16, color: AppColors.primary),
+                    const SizedBox(width: 5),
+                    const Text(
+                      'Scan QR',
+                      style: TextStyle(
+                        color: AppColors.primary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -268,13 +298,21 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
           Row(
             children: [
               Expanded(
-                child: _ConnectionOptionCard(
-                  icon: AppIcons.scan,
-                  label: 'Scan QR Code',
-                  subtitle: 'Instant connect',
-                  color: AppColors.primary,
-                  onTap: () => _showQrScanner(context),
-                ),
+                child: (Platform.isWindows || Platform.isMacOS || Platform.isLinux)
+                    ? _ConnectionOptionCard(
+                        icon: AppIcons.scan,
+                        label: 'Show My QR',
+                        subtitle: 'Scan from phone',
+                        color: AppColors.primary,
+                        onTap: () => _showMyQrSheet(context),
+                      )
+                    : _ConnectionOptionCard(
+                        icon: AppIcons.scan,
+                        label: 'Scan QR Code',
+                        subtitle: 'Instant connect',
+                        color: AppColors.primary,
+                        onTap: () => _showQrScanner(context),
+                      ),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -510,9 +548,9 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
                       ),
                       child: const Center(
                         child: DropXLogo(
-                          size: 44,
-                          borderRadius: 10,
-                          showGlow: true,
+                          size: 52,
+                          borderRadius: 12,
+                          showGlow: false,
                         ),
                       ),
                     ),
@@ -573,10 +611,26 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       final fileName = p.basename(selectedPaths.first);
       final fileSize = await firstFile.exists() ? await firstFile.length() : 0;
 
+      final List<TransferQueueItem> queueItems = [];
+      int totalBatchBytes = 0;
+      for (int i = 0; i < selectedPaths.length; i++) {
+        final fp = selectedPaths[i];
+        final f = File(fp);
+        final sz = await f.exists() ? await f.length() : 0;
+        totalBatchBytes += sz;
+        queueItems.add(TransferQueueItem(
+          index: i,
+          fileName: p.basename(fp),
+          fileSize: sz,
+          filePath: fp,
+          status: i == 0 ? TransferStatus.inProgress : TransferStatus.pending,
+        ));
+      }
+
       final model = TransferModel(
         id: transferId,
-        fileName: selectedPaths.length == 1 ? fileName : '$fileName and ${selectedPaths.length - 1} more',
-        fileSize: fileSize,
+        fileName: fileName,
+        fileSize: totalBatchBytes > 0 ? totalBatchBytes : fileSize,
         mimeType: 'application/octet-stream',
         senderName: profile.name,
         receiverName: deviceName,
@@ -584,11 +638,22 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
         createdAt: DateTime.now(),
         direction: TransferDirection.sending,
         filePath: selectedPaths.first,
+        batchId: transferId,
+        batchItems: queueItems,
       );
 
-      ref.read(activeTransfersProvider.notifier).add(model);
+      final transfersNotifier = ref.read(activeTransfersProvider.notifier);
+      final historyNotifier = ref.read(transferHistoryProvider.notifier);
+      transfersNotifier.add(model);
       // Remember target device for continuous sharing without re-discovering
       ref.read(connectionStateProvider.notifier).setClientMode(targetIp, deviceName);
+
+      final Map<String, String> pathByName = {
+        for (final fp in selectedPaths) p.basename(fp): fp,
+      };
+      final Map<String, int> sizeByName = {
+        for (final item in queueItems) item.fileName: item.fileSize,
+      };
 
       // Start background send
       bool transferFailed = false;
@@ -596,26 +661,59 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
         filePaths: selectedPaths,
         targetIp: targetIp,
         senderName: profile.name,
+        batchId: transferId,
+        onCurrentFileChanged: (idx, fName, totalBytes) {
+          transfersNotifier.updateCurrentFile(transferId, idx, fName, totalBytes);
+        },
+        onBatchItemStatus: (idx, status) {
+          transfersNotifier.updateBatchItemStatus(transferId, idx, status);
+        },
+        onBatchCancelled: () {
+          transfersNotifier.cancel(transferId);
+        },
         onFileProgress: (fName, sent, total) {
-          ref.read(activeTransfersProvider.notifier).updateProgress(
+          transfersNotifier.updateProgress(
             transferId,
             sent,
             total,
           );
         },
         onFileVerifying: (fName) {
-          ref.read(activeTransfersProvider.notifier).setVerifying(transferId);
+          transfersNotifier.setVerifying(transferId);
         },
         onFileComplete: (fName) {
-          // File completed
+          final currentSpeed = transfersNotifier.getById(transferId)?.speed ?? 0.0;
+          historyNotifier.addEntry({
+            'id': '${transferId}_$fName',
+            'fileName': fName,
+            'fileSize': sizeByName[fName] ?? fileSize,
+            'direction': 'sending',
+            'status': 'completed',
+            'deviceName': deviceName,
+            'filePath': pathByName[fName] ?? selectedPaths.first,
+            'speed': currentSpeed,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
         },
         onFileError: (fName, err) {
           transferFailed = true;
-          ref.read(activeTransfersProvider.notifier).fail(transferId, '$fName: $err');
+          transfersNotifier.fail(transferId, '$fName: $err');
+          historyNotifier.addEntry({
+            'id': '${transferId}_$fName',
+            'fileName': fName,
+            'fileSize': sizeByName[fName] ?? fileSize,
+            'direction': 'sending',
+            'status': 'failed',
+            'deviceName': deviceName,
+            'filePath': pathByName[fName] ?? selectedPaths.first,
+            'speed': 0.0,
+            'errorMessage': err,
+            'timestamp': DateTime.now().toIso8601String(),
+          });
         },
         onAllComplete: () {
           if (!transferFailed) {
-            ref.read(activeTransfersProvider.notifier).complete(transferId, selectedPaths.first);
+            transfersNotifier.complete(transferId, selectedPaths.first);
           }
         },
       );
@@ -873,6 +971,24 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen>
       );
     }
   }
+
+  void _showMyQrSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: context.cardColor,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => _SenderQrSheet(
+        onPaired: (device) {
+          if (Navigator.canPop(ctx)) Navigator.pop(ctx);
+          ref.read(discoveredDevicesProvider.notifier).addOrUpdate(device);
+          _connectToDevice(device);
+        },
+      ),
+    );
+  }
 }
 
 // ─── Connection Option Card ───────────────────────────────────────────────────
@@ -1113,10 +1229,18 @@ class _JoinHotspotSheetState extends State<_JoinHotspotSheet> {
   @override
   void initState() {
     super.initState();
-    _scan();
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      _scanning = false;
+    } else {
+      _scan();
+    }
   }
 
   Future<void> _scan() async {
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      setState(() => _scanning = false);
+      return;
+    }
     setState(() => _scanning = true);
     final results = await NetworkCheckService.scanNearbyWifi();
     if (mounted) {
@@ -1129,6 +1253,8 @@ class _JoinHotspotSheetState extends State<_JoinHotspotSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final isDesktop = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
     return Padding(
       padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + MediaQuery.of(context).padding.bottom),
       child: Column(
@@ -1141,7 +1267,7 @@ class _JoinHotspotSheetState extends State<_JoinHotspotSheet> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  'Nearby Hotspots & Wi-Fi',
+                  isDesktop ? 'Offline PC / Hotspot Setup' : 'Nearby Hotspots & Wi-Fi',
                   style: TextStyle(
                     fontSize: 19,
                     fontWeight: FontWeight.w700,
@@ -1149,19 +1275,61 @@ class _JoinHotspotSheetState extends State<_JoinHotspotSheet> {
                   ),
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.refresh_rounded, size: 20),
-                onPressed: _scan,
-              ),
+              if (!isDesktop)
+                IconButton(
+                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                  onPressed: _scan,
+                ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            'Select the receiver\'s hotspot to connect for offline sharing:',
-            style: TextStyle(color: context.textSecondaryColor, fontSize: 13),
+            isDesktop
+                ? 'For Laptop-to-Laptop offline sharing (no internet needed):\n1. Turn ON Mobile Hotspot on one laptop.\n2. Join that Wi-Fi from the other laptop.'
+                : 'Select the receiver\'s hotspot to connect for offline sharing:',
+            style: TextStyle(color: context.textSecondaryColor, fontSize: 13, height: 1.4),
           ),
           const SizedBox(height: 16),
-          if (_scanning)
+          if (isDesktop) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      NetworkCheckService.openNetworkSettings(hotspot: true);
+                    },
+                    icon: const Icon(Icons.wifi_tethering_rounded, size: 17),
+                    label: const Text('Mobile Hotspot'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.accent,
+                      side: const BorderSide(color: AppColors.accent),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(context);
+                      NetworkCheckService.openNetworkSettings(hotspot: false);
+                    },
+                    icon: const Icon(Icons.wifi_rounded, size: 17),
+                    label: const Text('Wi-Fi Settings'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ] else if (_scanning)
             const Center(
               child: Padding(
                 padding: EdgeInsets.all(20),
@@ -1284,4 +1452,140 @@ class _ScanPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ScanPainter old) => old.progress != progress;
+}
+
+// ─── Sender QR Pairing Sheet (for Windows & Mobile) ───────────────────────────
+
+class _SenderQrSheet extends ConsumerStatefulWidget {
+  final void Function(DeviceModel) onPaired;
+
+  const _SenderQrSheet({required this.onPaired});
+
+  @override
+  ConsumerState<_SenderQrSheet> createState() => _SenderQrSheetState();
+}
+
+class _SenderQrSheetState extends ConsumerState<_SenderQrSheet> {
+  String? _localIp;
+  StreamSubscription<DeviceModel>? _pairSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _initPairing();
+  }
+
+  Future<void> _initPairing() async {
+    final profile = ref.read(userProfileProvider);
+    final transferService = ref.read(transferServiceProvider);
+
+    // Ensure local HTTP server is running so Mobile can POST /announce after scanning
+    await transferService.startServer(
+      deviceName: profile.name,
+      deviceId: profile.deviceId,
+      onTransferStarted: (_) {},
+      onProgress: (_, __, ___) {},
+      onComplete: (_, __) {},
+      onError: (_, __) {},
+    );
+
+    _pairSub = transferService.pairedDevices.listen((device) {
+      if (mounted) {
+        widget.onPaired(device);
+      }
+    });
+
+    final ip = await NetworkCheckService.getValidLocalIp();
+    if (mounted) {
+      setState(() => _localIp = ip);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pairSub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = ref.watch(userProfileProvider);
+    final qrData = _localIp != null
+        ? 'dropx://$_localIp:$kTransferPort?name=${Uri.encodeComponent(profile.name)}&id=${profile.deviceId}&role=sender'
+        : null;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + MediaQuery.of(context).padding.bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.qr_code_2_rounded, color: AppColors.accent, size: 26),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Scan from Mobile Receiver',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: context.textPrimaryColor,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'On your phone, open Receive → tap "Scan Sender QR" to pair and start transferring immediately.',
+            style: TextStyle(fontSize: 12, color: context.textSecondaryColor, height: 1.4),
+          ),
+          const SizedBox(height: 20),
+          if (qrData == null)
+            const Padding(
+              padding: EdgeInsets.all(32),
+              child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+            )
+          else ...[
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: QrImageView(
+                data: qrData,
+                version: QrVersions.auto,
+                size: 200,
+                backgroundColor: Colors.white,
+                eyeStyle: const QrEyeStyle(
+                  eyeShape: QrEyeShape.circle,
+                  color: Color(0xFF0A0A0F),
+                ),
+                dataModuleStyle: const QrDataModuleStyle(
+                  dataModuleShape: QrDataModuleShape.circle,
+                  color: Color(0xFF0A0A0F),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '${profile.name} • $_localIp',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: context.textPrimaryColor,
+                fontFamily: 'monospace',
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
+  }
 }
